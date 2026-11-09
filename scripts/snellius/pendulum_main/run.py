@@ -14,7 +14,11 @@ from jax import random as jr
 from jaxtyping import Array
 
 from adaptive_snn.models.agent_env_system import SystemState
-from adaptive_snn.models.networks import EligibilityLIFNetwork, GatedLIFNetwork
+from adaptive_snn.models.networks import (
+    EligibilityLIFNetwork,
+    GatedLIFNetwork,
+    SynapseCenteredGatedLIFNetwork,
+)
 from adaptive_snn.simulation_configs.pendulum_AC_config import create_pendulum_AC_config
 from adaptive_snn.utils.runner import run_batched_simulation
 
@@ -45,6 +49,9 @@ class PendulumSavedState(eqx.Module):
     W_input_H_map: Array  # (grid) mean input weight of the hidden population
     episode_count: Array
     episode_length_sum: Array
+    mean_eligibility_input: (
+        Array  # Mean eligibility of the input synapses; non-zero values cause drift
+    )
 
 
 def main():
@@ -71,6 +78,13 @@ def main():
         default=750.0,
         help="Learning rate for the network",
     )
+    parser.add_argument(
+        "--centering",
+        type=str,
+        choices=["neuron", "synapse"],
+        default="neuron",
+        help="Centering of the gated eligibility: subtract the running mean per neuron or per synapse",
+    )
 
     args = parser.parse_args()
     N_neurons = 1000
@@ -82,8 +96,17 @@ def main():
             delta_V = jnp.power(
                 jnp.float64(2), jnp.float64(float(args.delta_V_exponent))
             )
-        model = GatedLIFNetwork
+        model = (
+            SynapseCenteredGatedLIFNetwork
+            if args.centering == "synapse"
+            else GatedLIFNetwork
+        )
     else:
+        # The ungated rule has a zero-mean eligibility and is not centered
+        if args.centering == "synapse":
+            raise ValueError(
+                "Per-synapse centering requires a gated rule (set --delta_V_exponent)"
+            )
         delta_V = None
         model = EligibilityLIFNetwork
     encoding_grid_shape = (16, 16)
@@ -174,6 +197,9 @@ def main():
             W_input_H_map=W_input_H_map,
             episode_count=x.analytics.episode_count,
             episode_length_sum=x.analytics.episode_length_sum,
+            mean_eligibility_input=jnp.mean(
+                x.agent_state.network_state.features.eligibility[:, N_neurons:]
+            ),
         )
 
     configs = []

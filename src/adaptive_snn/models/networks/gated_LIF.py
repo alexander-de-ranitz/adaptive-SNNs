@@ -42,6 +42,25 @@ class GatedLIFNetwork(AbstractLIFNetwork):
         return tree
 
     def compute_feature_drift(self, t, state: GatedLIFState, args) -> GatedEligibility:
+        """Eligibility with per-neuron centering: the running mean of each neuron's gated perturbation is subtracted
+        before it is assigned to the synapses (unless args["subtract_mean_perturbation"] is False)."""
+        scaled_perturbations = self.gated_perturbations(t, state, args)
+        mean_scaled_perturbations = state.features.mean_scaled_perturbations
+        centered_perturbations = jnp.where(
+            args.get("subtract_mean_perturbation", True),
+            scaled_perturbations - mean_scaled_perturbations,
+            scaled_perturbations,
+        )
+        return GatedEligibility(
+            eligibility=self.eligibility_input(centered_perturbations, state)
+            - state.features.eligibility / self.tau_eligibility,
+            mean_scaled_perturbations=(scaled_perturbations - mean_scaled_perturbations)
+            / self.tau_mean_scaled_noise,
+        )
+
+    def gated_perturbations(self, t, state: GatedLIFState, args) -> Array:
+        """Normalized perturbation of each neuron, scaled by its gating function. Shape (N_neurons,), or
+        (2 * N_neurons,) if learn_I_weights is True (perturbations of the E weights, then of the I weights)."""
         noise_std = self.compute_desired_noise_std(t, state, args)
         delta_V = args.get("delta_V", self.delta_V)
 
@@ -57,18 +76,13 @@ class GatedLIFNetwork(AbstractLIFNetwork):
         if self.learn_I_weights:
             gating = jnp.concatenate([gating, gating])
 
-        scaled_perturbations = normalized_perturbations * gating
-        d_mean_scaled_perturbations = (
-            scaled_perturbations - state.features.mean_scaled_perturbations
-        ) / self.tau_mean_scaled_noise
+        return normalized_perturbations * gating
 
-        subtract_mean_perturbation = args.get("subtract_mean_perturbation", True)
-        scaled_perturbations = jnp.where(
-            subtract_mean_perturbation,
-            scaled_perturbations - state.features.mean_scaled_perturbations,
-            scaled_perturbations,
-        )
-
+    def eligibility_input(
+        self, scaled_perturbations: Array, state: GatedLIFState
+    ) -> Array:
+        """Input to the eligibility trace of every synapse, of shape (N_neurons, N_neurons + N_inputs): the (gated)
+        perturbation of the post-synaptic neuron times the pre-synaptic trace."""
         if self.learn_I_weights:
             E_perturbations = scaled_perturbations[: self.N_neurons]
             I_perturbations = scaled_perturbations[self.N_neurons :]
@@ -88,13 +102,7 @@ class GatedLIFNetwork(AbstractLIFNetwork):
             * self.inhibitory_mask[None, :]
             * state.G
         )
-        d_eligibility_decay = -state.features.eligibility / self.tau_eligibility
-        d_eligibility = d_eligibility_E + d_eligibility_I + d_eligibility_decay
-
-        return GatedEligibility(
-            eligibility=d_eligibility,
-            mean_scaled_perturbations=d_mean_scaled_perturbations,
-        )
+        return d_eligibility_E + d_eligibility_I
 
     def compute_feature_update(self, t, state: GatedLIFState, args) -> GatedEligibility:
         return state.features
@@ -154,3 +162,42 @@ class GatedLIFNetwork(AbstractLIFNetwork):
             jnp.isnan(state.W), 0.0, dW
         )  # No weight change for non-existing connections
         return dW
+
+
+class SynapseCenteredEligibility(eqx.Module):
+    eligibility: Array  # Shape: (N_neurons, N_neurons + N_inputs)
+    mean_eligibility_input: Array  # Shape: (N_neurons, N_neurons + N_inputs)
+
+
+class SynapseCenteredGatedLIFNetwork(GatedLIFNetwork):
+    """GatedLIFNetwork whose eligibility is centered per synapse instead of per neuron.
+
+    Per-neuron centering subtracts the running mean of the gated perturbation, but not its covariance with the
+    pre-synaptic trace: input to a synapse raises the voltage and thereby the gated perturbation. Under a non-zero mean
+    RPE, this covariance causes a drift of the weights. Instead, this network subtracts the running mean (time constant
+    tau_mean_scaled_noise) of the full eligibility input of every synapse, which removes the drift entirely.
+    """
+
+    def init_features(self) -> SynapseCenteredEligibility:
+        shape = (self.N_neurons, self.N_neurons + self.N_inputs)
+        return SynapseCenteredEligibility(
+            eligibility=jnp.zeros(shape), mean_eligibility_input=jnp.zeros(shape)
+        )
+
+    def compute_feature_drift(
+        self, t, state: GatedLIFState, args
+    ) -> SynapseCenteredEligibility:
+        eligibility_input = self.eligibility_input(
+            self.gated_perturbations(t, state, args), state
+        )
+        mean_eligibility_input = state.features.mean_eligibility_input
+        return SynapseCenteredEligibility(
+            eligibility=eligibility_input
+            - mean_eligibility_input
+            - state.features.eligibility / self.tau_eligibility,
+            mean_eligibility_input=(eligibility_input - mean_eligibility_input)
+            / self.tau_mean_scaled_noise,
+        )
+
+    def noise_shape_features(self) -> SynapseCenteredEligibility:
+        return SynapseCenteredEligibility(eligibility=None, mean_eligibility_input=None)
