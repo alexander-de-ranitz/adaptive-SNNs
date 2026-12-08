@@ -17,19 +17,34 @@ lr_map = {
     jnp.inf: 125,  # 250 unstable, 176 stable
 }
 
+# lr_map_lower_noise = {
+#     None: 707,  # 707 stable
+#     -9: 707,  #
+#     -11: 707,  # 1000 unstable, 707 stable
+#     -13: 1000,  #
+#     jnp.inf: 125,  # 250 unstable, 176 stable
+# }
+
+
+DELTA_V_EXPONENTS = [None, -11]
+LR_SCALE = 0.5  # Multiplies the learning rates in lr_map
+
 
 def param_grid():
-    for delta_V_exponent in [None, -9, -11, -13, jnp.inf]:
-        model = (
-            "EligibilityLIFNetwork" if delta_V_exponent is None else "GatedLIFNetwork"
-        )
-        lr = lr_map[delta_V_exponent]
+    # The gated rules use per-neuron centering; the ungated rule (delta_V_exponent None) is not centered
+    for delta_V_exponent in DELTA_V_EXPONENTS:
+        if delta_V_exponent is None:
+            model = "EligibilityLIFNetwork"
+        else:
+            model = "GatedLIFNetwork"
+        lr = lr_map[delta_V_exponent] * LR_SCALE
         name = f"{model}_delta_V_{delta_V_exponent}_pendulum_AC"
         yield (
             name,
             {
                 "--delta_V_exponent": delta_V_exponent,
                 "--lr": lr,
+                "--centering": "neuron",
             },
         )
 

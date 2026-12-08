@@ -446,7 +446,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--results_dir",
-        default="results/pendulum_main_run_final_stability_20261103_170245/results",
+        default="results/pendulum_main_run_final_20261121_194115/results",
     )
     parser.add_argument(
         "--out_dir", default=None, help="defaults to figures/<results folder name>"

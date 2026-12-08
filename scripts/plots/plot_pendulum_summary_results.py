@@ -5,12 +5,12 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.colors import to_rgb
+from matplotlib.transforms import ScaledTranslation
 
 from adaptive_snn.utils.save_helper import load_named_result
 
-RESULTS_DIR = "results/pendulum_main_run_final_fresh_seeds_20261104_083430/results"
-FIGURES_DIR = "figures/pendulum_main_run_final_fresh_seeds_20261104_083430"
+RESULTS_DIR = "results/pendulum_main_run_final_20261121_194115/results"
+FIGURES_DIR = "figures/pendulum_main_run_final_20261121_194115"
 
 DELTA_V_ORDER = ["None", "-5", "-7", "-9", "-11", "-13", "-15", "inf"]
 NOISE_FLOOR_ORDER = [2e-08, 5e-09]
@@ -19,7 +19,6 @@ NOISE_FLOOR_COLORS = {2e-08: "#2a78d6", 5e-09: "#eb6834"}
 # Fixed color per delta_V so a value keeps its color across figures.
 DELTA_V_COLORS = {
     "None": "#3d3d3a",
-    "-15": "#0aa5b8",
     "-13": "#2a78d6",
     "-11": "#eb6834",
     "-9": "#1baf7a",
@@ -29,25 +28,11 @@ DELTA_V_COLORS = {
 }
 
 
-def lr_shade(color, lr, lrs):
-    """Shade of `color` for learning rate `lr`: from light (smallest lr) to
-    dark (largest lr), with the base color in the middle (and for a single lr)."""
-    frac = lrs.index(lr) / (len(lrs) - 1) if len(lrs) > 1 else 0.5
-    mix = 0.5 - 1.0 * frac  # > 0: blend towards white, < 0: blend towards black
-    if mix >= 0:
-        return tuple(c + (1 - c) * mix for c in to_rgb(color))
-    return tuple(c * (1 + mix) for c in to_rgb(color))
-
-
-def make_lr_label(lr):
-    return f"lr={lr:g}"
-
-
 def make_delta_V_label(delta_v):
     if delta_v == "None":
-        return "default"
+        return "Default"
     elif delta_v == "inf":
-        return "spike-gated"
+        return "Spike-gated"
     else:
         return rf"$\Delta V=2^{{{delta_v}}}$"
 
@@ -166,13 +151,13 @@ def style(ax, ylabel):
 def plot_summary(stats, out_dir, window):
     delta_vs, noise_floors, lrs = present_params(stats)
     panels = [
-        ("episode_duration", "mean episode duration (s)"),
+        ("episode_duration", "mean ep. duration (s)"),
         ("mean_reward", "mean reward"),
     ]
     fig, axs = plt.subplots(
         len(noise_floors),
         len(panels),
-        figsize=(9, 3.25 * len(noise_floors)),
+        figsize=(6, 2.0 * len(noise_floors)),
         sharex=True,
         squeeze=False,
     )
@@ -186,29 +171,48 @@ def plot_summary(stats, out_dir, window):
                     if not seed_stats:
                         continue
                     t, values = average_stats(seed_stats, key)
+                    if key == "mean_reward":
+                        t, values = (
+                            t[1:],
+                            values[1:],
+                        )  # Skip first value, which is close to 0 because the running mean starts at 0
                     ax.plot(
                         t,
                         values,
                         lw=1.4,
-                        color=lr_shade(DELTA_V_COLORS[delta_v], lr, lrs[delta_v]),
-                        label=f"{make_delta_V_label(delta_v)}, {make_lr_label(lr)}",
+                        color=DELTA_V_COLORS[delta_v],
+                        label=f"{make_delta_V_label(delta_v)}",
                     )
             style(ax, ylabel)
-            ax.legend(fontsize=8, frameon=False, loc="best")
+            ax.legend(fontsize=6, frameon=False, loc="best")
 
     for ax in axs[-1]:
         ax.set_xlabel("time (s)")
-        ax.set_xlim(0, 2000)
+        ax.set_xlim(0, 3000)
+        y0, y1 = ax.get_ylim()
+        ax.vlines([300], y0, y1, color="k", linestyle="--", lw=0.5, alpha=0.5)
+        ax.set_ylim(y0, y1)
 
-    fig.suptitle(
-        f"Episode duration and reward vs. $\\Delta V$ (window={window:g} s, averaged over seeds)"
-    )
+    for i, ax in enumerate(axs.flat):
+        offset = ScaledTranslation(-0.12, 0.12, fig.dpi_scale_trans)
+        ax.text(
+            0,
+            1,
+            rf"\textbf{{{chr(ord('A') + i)}}}",
+            transform=ax.transAxes + offset,
+            fontsize=10,
+            va="top",
+            ha="right",
+        )
+
     fig.tight_layout()
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_dir / "delta_V_noise_summary.pdf")
-    fig.savefig(out_dir / "delta_V_noise_summary.png", dpi=200)
+    fig.savefig(out_dir / "pendulum_summary.pdf", bbox_inches="tight", pad_inches=0.01)
+    fig.savefig(
+        out_dir / "pendulum_summary.png", dpi=300, bbox_inches="tight", pad_inches=0.01
+    )
     plt.show()
 
 
@@ -237,7 +241,7 @@ def plot_seed_detail(stats, out_dir, window):
             is_top_row = row == 0
             for noise_floor in noise_floors:
                 for lr in lrs[delta_v]:
-                    color = lr_shade(NOISE_FLOOR_COLORS[noise_floor], lr, lrs[delta_v])
+                    color = NOISE_FLOOR_COLORS[noise_floor]
                     seed_stats_list = stats[delta_v].get(noise_floor, {}).get(lr, [])
                     for seed_stats in seed_stats_list:
                         ax.plot(
@@ -257,13 +261,12 @@ def plot_seed_detail(stats, out_dir, window):
             plt.Line2D(
                 [],
                 [],
-                color=lr_shade(NOISE_FLOOR_COLORS[nf], lr, lrs[delta_v]),
+                color=NOISE_FLOOR_COLORS[nf],
                 lw=1.4,
-                label=f"{NOISE_FLOOR_LABELS[nf]}, {make_lr_label(lr)}",
+                label=NOISE_FLOOR_LABELS[nf],
             )
             for nf in noise_floors
-            for lr in lrs[delta_v]
-            if stats[delta_v].get(nf, {}).get(lr)
+            if stats[delta_v].get(nf)
         ]
         for ax in axs[:, col]:
             ax.legend(handles=legend_handles, fontsize=8, frameon=False, loc="best")
@@ -293,7 +296,7 @@ def main():
 
     stats = load_all_stats(args.results_dir, args.window)
     plot_summary(stats, args.out_dir, args.window)
-    plot_seed_detail(stats, args.out_dir, args.window)
+    # plot_seed_detail(stats, args.out_dir, args.window)
 
 
 if __name__ == "__main__":

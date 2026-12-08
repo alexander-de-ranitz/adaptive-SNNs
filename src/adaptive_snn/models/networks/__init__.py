@@ -9,7 +9,10 @@ from adaptive_snn.models.networks.eligibility_LIF import (
     EligibilityLIFNetwork,
     EligibilityLIFState,
 )
-from adaptive_snn.models.networks.gated_LIF import GatedLIFNetwork
+from adaptive_snn.models.networks.gated_LIF import (
+    GatedLIFNetwork,
+    SynapseCenteredGatedLIFNetwork,
+)
 from adaptive_snn.models.networks.network_handler import NetworkHandler
 from adaptive_snn.models.networks.vanilla_LIF import LIFNetwork
 
@@ -24,5 +27,6 @@ __all__ = [
     "Eligibility",
     "EligibilityLIFState",
     "GatedLIFNetwork",
+    "SynapseCenteredGatedLIFNetwork",
     "NetworkHandler",
 ]

@@ -45,6 +45,9 @@ class PendulumSavedState(eqx.Module):
     W_input_H_map: Array  # (grid) mean input weight of the hidden population
     episode_count: Array
     episode_length_sum: Array
+    mean_eligibility_input: (
+        Array  # Mean eligibility of the input synapses; non-zero values cause drift
+    )
 
 
 def main():
@@ -71,6 +74,14 @@ def main():
         default=750.0,
         help="Learning rate for the network",
     )
+    parser.add_argument(
+        "--centering",
+        type=str,
+        choices=["neuron", "none"],
+        default="neuron",
+        help="Centering of the gated eligibility: subtract the running mean of each neuron's gated perturbation "
+        "(neuron), or not (none, used for the uncentered ablation)",
+    )
 
     args = parser.parse_args()
     N_neurons = 1000
@@ -84,17 +95,26 @@ def main():
             )
         model = GatedLIFNetwork
     else:
+        # The ungated rule has a zero-mean eligibility and is not centered
         delta_V = None
         model = EligibilityLIFNetwork
     encoding_grid_shape = (16, 16)
 
     params = [
-        {"lr": float(args.lr), "noise_floor": 20e-9, "key_seed": 10101},
-        {"lr": float(args.lr), "noise_floor": 20e-9, "key_seed": 20202},
-        {"lr": float(args.lr), "noise_floor": 20e-9, "key_seed": 30303},
-        {"lr": float(args.lr), "noise_floor": 20e-9, "key_seed": 40404},
-        {"lr": float(args.lr), "noise_floor": 20e-9, "key_seed": 50505},
+        {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 10101},
+        {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 20202},
+        {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 30303},
+        {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 40404},
+        {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 50505},
     ]
+    # params = [
+    #     {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 11111},
+    #     {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 22222},
+    #     {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 33333},
+    #     {"lr": float(args.lr)/jnp.sqrt(2.0), "noise_floor": 5e-9, "key_seed": 11111},
+    #     {"lr": float(args.lr)/jnp.sqrt(2.0), "noise_floor": 5e-9, "key_seed": 22222},
+    #     {"lr": float(args.lr)/jnp.sqrt(2.0), "noise_floor": 5e-9, "key_seed": 33333},
+    # ]
 
     def save_fn(t, x: SystemState, args):
         total_charge = jnp.abs(x.agent_state.network_state.charge_in) + jnp.abs(
@@ -174,6 +194,9 @@ def main():
             W_input_H_map=W_input_H_map,
             episode_count=x.analytics.episode_count,
             episode_length_sum=x.analytics.episode_length_sum,
+            mean_eligibility_input=jnp.mean(
+                x.agent_state.network_state.features.eligibility[:, N_neurons:]
+            ),
         )
 
     configs = []
@@ -193,7 +216,9 @@ def main():
             key=jr.PRNGKey(p["key_seed"]),
             **env_kwargs,
         )
-        cfg.additional_args["subtract_mean_perturbation"] = jnp.asarray(True)
+        cfg.additional_args["subtract_mean_perturbation"] = jnp.asarray(
+            args.centering == "neuron"
+        )
         cfg.lr = jnp.asarray(p["lr"])
         cfg.noise_floor = jnp.asarray(p["noise_floor"])
         cfg.base_network_kwargs["tau_spike_filter"] = jnp.asarray(100e-3)
