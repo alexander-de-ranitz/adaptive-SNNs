@@ -1,6 +1,5 @@
 """Data for the pendulum showcase: the network at the start of learning vs after training, and the trained network
-without its exploration noise. Training run: seed 20202 (cfg_1), delta_V = 2^-11, of
-pendulum_main_run_final_fresh_seeds_20261104_083430.
+without its exploration noise. The training run, its params and the settings are in experiment.py.
 
 Networks (frozen: actor, critic and I-balance plasticity off):
     onset: the start of learning (t = 300 s)
@@ -9,7 +8,7 @@ Networks (frozen: actor, critic and I-balance plasticity off):
 
 Stages:
     rebalance: run final for 30 s with the noise off and a high, decaying balance rate (as in the training warm-up).
-    run_<condition>: 30 s of N_REPEATS repeats, in one batch. Episodes have no time limit: an episode ends only when the
+    run_<condition>: 30 s of n_repeats repeats, in one batch. Episodes have no time limit: an episode ends only when the
         pendulum falls, after which it resets to a random near-upright state. Repeat r has the same input spikes, noise,
         resets and initial state in every condition.
     sweep_<condition>: policy sweep. The pendulum is held at each state of a grid and the network's torque, rates and
@@ -25,7 +24,10 @@ import argparse
 import sys
 import time
 import traceback
+from dataclasses import replace
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # To import the experiment
 
 import diffrax as dfx
 import equinox as eqx
@@ -36,40 +38,24 @@ from jax import random as jr
 from jaxtyping import Array
 
 from adaptive_snn.models.agent_env_system import SystemState
-from adaptive_snn.models.networks import GatedLIFNetwork
-from adaptive_snn.simulation_configs.pendulum_AC_config import create_pendulum_AC_config
+from adaptive_snn.simulation_configs.pendulum import (
+    PendulumParams,
+    build_pendulum_config,
+    without_plasticity,
+)
 from adaptive_snn.solver import solve_ODE_batched
+from adaptive_snn.utils.metadata import write_info
 from adaptive_snn.utils.runner import load_final_state, run_simulation, setup_simulation
 from adaptive_snn.utils.save_helper import save_named_result
-
-TRAINING_RUN = (
-    "results/pendulum_main_run_final_20261104_083430/results/"  # Folder name on Snellius (fresh_seeds locally)
-    "GatedLIFNetwork_delta_V_-11_pendulum_AC_cfg_1_lr_1000.0_noise_floor_2e-08_key_seed_20202_chunk_2.npz"
+from scripts.snellius.pendulum_showcase.experiment import (
+    ONSET_STATE,
+    SETTINGS,
+    TRAINED_NETWORK,
+    TRAINING_RUN,
 )
-ONSET_STATE = "results/pendulum_showcase_20261113_181816/results/learning_onset_state.npz"  # From the first showcase
-KEY_SEED = 20202  # Must match the training run: the key also sets the network structure
-N_NEURONS = 1000
-LEARNING_ONSET = 300.0  # actor_warmup_time of the training run
-MAX_ANGLE, MAX_VELOCITY = 30 * jnp.pi / 180, 90 * jnp.pi / 180
-INIT_ANGLE, INIT_VELOCITY = (
-    5 * jnp.pi / 180,
-    10 * jnp.pi / 180,
-)  # Initial states are drawn from +- these values
 
-RUN_DURATION = 30.0
-N_REPEATS = 6
-REPEAT_SEED = 0
-
-REBALANCE_DURATION = 30.0
-REBALANCE_START_RATE = (
-    15.0  # Start of the balance rate schedule of the training warm-up
-)
-BALANCE_SAVE_INTERVAL = 10e-3
-
-GRID_SIZE = 21  # States per dimension of the policy sweep
-SWEEP_DURATION = 0.8
-SWEEP_DISCARD = 0.3  # Transient (s) before the rates have settled to the held state
-SWEEP_BATCH = 147
+N_NEURONS = TRAINED_NETWORK.N_neurons
+LEARNING_ONSET = TRAINED_NETWORK.actor_warmup_time
 
 CONDITIONS = {  # condition: (network, noise on)
     "onset": ("onset", True),
@@ -116,47 +102,33 @@ class SweepRecord(eqx.Module):
     critic_value: Array
 
 
-def make_config(N_neurons=N_NEURONS, noise=True, training=False):
-    """The config of the training run; with training=False, all plasticity is off and episodes have no time limit.
+def make_params(N_neurons=N_NEURONS, noise=True, training=False) -> PendulumParams:
+    """The params of the training run; with training=False, all plasticity is off and episodes have no time limit.
     noise=False switches the exploration noise off."""
-    cfg = create_pendulum_AC_config(
-        N_neurons=N_neurons,
-        model_cls=GatedLIFNetwork,
-        encoding_grid_shape=(16, 16),
-        key=jr.PRNGKey(KEY_SEED),
-        initial_angle_range=(-INIT_ANGLE, INIT_ANGLE),
-        initial_angular_velocity_range=(-INIT_VELOCITY, INIT_VELOCITY),
-        max_allowed_angle=MAX_ANGLE,
-        max_allowed_angular_velocity=MAX_VELOCITY,
-        max_episode_time=2.0 if training else jnp.inf,
-    )
-    cfg.noise_floor = jnp.asarray(2e-8)
-    cfg.use_noise = jnp.array([noise])
-    cfg.base_network_kwargs["tau_spike_filter"] = jnp.asarray(100e-3)
-    cfg.reward_predictor_kwargs["tau_filtered_input"] = 0.1
-    cfg.delta_V = jnp.power(jnp.float64(2), jnp.float64(-11))
-    cfg.tau_charge = jnp.asarray(1.0)
-    if training:
-        cfg.lr = jnp.asarray(1000.0)
-        cfg.critic_lr = 0.05
-        cfg.additional_args["balance_rate"] = jnp.asarray(0.1)
-        cfg.get_balance_rate = lambda t, state, args: jnp.max(
-            jnp.array([15 - t * 15 / 100, args["balance_rate"]])
-        )
-    else:
-        cfg.lr = jnp.asarray(0.0)
-        cfg.critic_lr = jnp.asarray(0.0)
-        cfg.get_balance_rate = lambda t, state, args: jnp.asarray(0.0)
+    params = replace(TRAINED_NETWORK, N_neurons=N_neurons, noise=noise)
+    if not training:
+        params = without_plasticity(replace(params, max_episode_time=jnp.inf))
+    return params
+
+
+def make_config(t1, N_neurons=N_NEURONS, noise=True, training=False):
+    cfg = build_pendulum_config(make_params(N_neurons, noise, training), t1=t1)
+    cfg.settings = SETTINGS
     return cfg
 
 
-def make_repeats(n, seed=REPEAT_SEED):
+def make_repeats(n, seed=SETTINGS.repeat_seed):
     """Keys (n, 3, 2) for the (noise, input spikes, environment resets) of each repeat, and initial pendulum states
     (n, 3), drawn uniformly from the initial-state range of training."""
     keys = jr.split(jr.PRNGKey(seed), n * 4).reshape(n, 4, 2)
     u = jax.vmap(lambda k: jr.uniform(k, (2,), minval=-1.0, maxval=1.0))(keys[:, 3])
     env_states = jnp.stack(
-        [u[:, 0] * INIT_ANGLE, u[:, 1] * INIT_VELOCITY, jnp.zeros(n)], axis=1
+        [
+            u[:, 0] * TRAINED_NETWORK.init_angle,
+            u[:, 1] * TRAINED_NETWORK.init_angular_velocity,
+            jnp.zeros(n),
+        ],
+        axis=1,
     )
     return keys[:, :3], env_states
 
@@ -218,8 +190,7 @@ def simulate(cfg, y0s, env_states, t1, save_at, repeat_keys=None):
 def learning_onset_state(results_dir, N_neurons=N_NEURONS):
     """Network state at the start of learning, from re-running the training warm-up (the actor does not learn
     before LEARNING_ONSET, but the I weights are balanced and the critic learns). Only needed without ONSET_STATE."""
-    cfg = make_config(N_neurons, training=True)
-    cfg.t0, cfg.t1 = 0.0, LEARNING_ONSET
+    cfg = make_config(LEARNING_ONSET, N_neurons, training=True)
     cfg.save_at = SaveAt(t1=True, fn=lambda t, x, args: x.analytics)
     cfg.save_file = str(results_dir / "learning_onset_state")
     run_simulation(
@@ -247,17 +218,19 @@ def balance_record(t, x: SystemState, args):
     )
 
 
-def rebalance(state, results_dir, N_neurons=N_NEURONS, duration=REBALANCE_DURATION):
+def rebalance(
+    state, results_dir, N_neurons=N_NEURONS, duration=SETTINGS.rebalance_duration
+):
     """Let the I weights rebalance to the noiseless input: run with the noise off and a balance rate decaying linearly
-    from REBALANCE_START_RATE to 0 over duration, the pendulum running as usual (but the actor and critic frozen).
+    from SETTINGS.rebalance_start_rate to 0 over duration, the pendulum running as usual (but the actor and critic frozen).
     Saves the balance over time and the final state to rebalanced_state.npz, and returns the final state."""
-    cfg = make_config(N_neurons, noise=False)
+    cfg = make_config(duration, N_neurons, noise=False)
     cfg.get_balance_rate = lambda t, s, args: jnp.maximum(
-        REBALANCE_START_RATE * (1 - t / duration), 0.0
+        SETTINGS.rebalance_start_rate * (1 - t / duration), 0.0
     )
-    cfg.t0, cfg.t1 = 0.0, duration
     cfg.save_at = SaveAt(
-        ts=jnp.arange(0.0, duration, BALANCE_SAVE_INTERVAL), fn=balance_record
+        ts=jnp.arange(0.0, duration, SETTINGS.balance_save_interval),
+        fn=balance_record,
     )
     cfg.save_file = str(results_dir / "rebalanced_state")
     model, _, _ = setup_simulation(cfg)
@@ -279,12 +252,12 @@ def run_condition(
     noise,
     results_dir,
     N_neurons=N_NEURONS,
-    duration=RUN_DURATION,
-    n_repeats=N_REPEATS,
+    duration=SETTINGS.run_duration,
+    n_repeats=SETTINGS.n_repeats,
 ):
     """Run n_repeats repeats of one network for duration; saves run_<name>.npz with a leading repeat axis. Spikes are
     bit-packed along the neuron axis: np.unpackbits(spikes, axis=-1, count=N_neurons).astype(bool)."""
-    cfg = make_config(N_neurons, noise=noise)
+    cfg = make_config(duration, N_neurons, noise=noise)
     repeat_keys, env_states = make_repeats(n_repeats)
     L, R = (
         N_neurons // 10,
@@ -315,6 +288,7 @@ def run_condition(
     )
     ys = jax.tree.map(np.asarray, sol.ys)
     ys = eqx.tree_at(lambda r: r.spikes, ys, np.packbits(ys.spikes, axis=-1))
+    write_info(results_dir / f"run_{name}.npz", params=cfg.params, settings=SETTINGS)
     save_named_result(
         results_dir / f"run_{name}.npz",
         ys,
@@ -331,20 +305,21 @@ def run_policy_sweep(
     noise,
     results_dir,
     N_neurons=N_NEURONS,
-    grid_size=GRID_SIZE,
-    duration=SWEEP_DURATION,
-    discard=SWEEP_DISCARD,
-    batch_size=SWEEP_BATCH,
+    grid_size=SETTINGS.grid_size,
+    duration=SETTINGS.sweep_duration,
+    discard=SETTINGS.sweep_discard,
+    batch_size=SETTINGS.sweep_batch,
 ):
     """Hold the pendulum at each state of a grid and record the torque, critic value and mean rate of each neuron;
     saves policy_sweep_<name>.npz. All states share the input spike and noise keys."""
-    cfg = make_config(N_neurons, noise=noise)
+    cfg = make_config(duration, N_neurons, noise=noise)
     cfg.env_warmup_fn = lambda t, env_state, args: jnp.asarray(
         True
     )  # Hold the pendulum at its initial state
     cfg.episode_end_fn = lambda t, x, args: jnp.asarray(False)
-    angles = np.linspace(-MAX_ANGLE, MAX_ANGLE, grid_size)
-    velocities = np.linspace(-MAX_VELOCITY, MAX_VELOCITY, grid_size)
+    max_angle, max_velocity = cfg.params.max_angle, cfg.params.max_angular_velocity
+    angles = np.linspace(-max_angle, max_angle, grid_size)
+    velocities = np.linspace(-max_velocity, max_velocity, grid_size)
     grid = np.array([[a, v, 0.0] for a in angles for v in velocities])
 
     save_at = SaveAt(
@@ -363,6 +338,9 @@ def run_policy_sweep(
         values.append(np.asarray(ys.critic_value[..., 0]))
         rates.append(np.asarray(ys.filtered_spikes).mean(axis=1))
     shape = (grid_size, grid_size)
+    write_info(
+        results_dir / f"policy_sweep_{name}.npz", params=cfg.params, settings=SETTINGS
+    )
     np.savez(
         results_dir / f"policy_sweep_{name}.npz",
         angles=angles,

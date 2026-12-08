@@ -365,13 +365,17 @@ def _I_weight_drift(balance_rate=None, get_balance_rate=None, additional_args=No
     import jax.random as jr
 
     from adaptive_snn.models.networks import LIFNetwork
-    from adaptive_snn.simulation_configs.single_synapse_config import (
-        create_single_synapse_config,
+    from adaptive_snn.simulation_configs.single_synapse import (
+        SingleSynapseParams,
+        build_single_synapse_config,
     )
     from adaptive_snn.utils.runner import setup_simulation
 
-    config = create_single_synapse_config(
-        jr.PRNGKey(0), network_cls=LIFNetwork, balance=0.01, balance_rate=balance_rate
+    config = build_single_synapse_config(
+        SingleSynapseParams(balance=0.01, balance_rate=balance_rate),
+        t1=100.0,
+        network_cls=LIFNetwork,
+        key=jr.PRNGKey(0),
     )
     if get_balance_rate is not None:
         config.get_balance_rate = get_balance_rate

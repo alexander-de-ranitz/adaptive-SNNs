@@ -4,7 +4,6 @@ jax.config.update(
     "jax_enable_x64", True
 )  # Enable 64-bit precision for better numerical stability
 
-import argparse
 import time
 
 import diffrax as dfx
@@ -17,11 +16,14 @@ from jaxtyping import Array
 from adaptive_snn.models import SystemState
 from adaptive_snn.models.networks import GatedLIFNetwork
 from adaptive_snn.models.networks.gated_LIF import GatedEligibility, GatedLIFState
-from adaptive_snn.simulation_configs.single_synapse_config import (
-    create_single_synapse_config,
+from adaptive_snn.simulation_configs.single_synapse import (
+    SingleSynapseParams,
+    build_single_synapse_config,
 )
 from adaptive_snn.solver.solver import solve_ODE_batched, stack_pytrees
+from adaptive_snn.utils.metadata import write_info
 from adaptive_snn.utils.runner import setup_simulation
+from scripts.snellius._templates.experiment import load_variant, run_parser
 
 # Many independent trials of the task are simulated in parallel. Each trial consists of a perturbed
 # neuron and its unperturbed twin with identical inputs, weights and initial state. Both are rewarded with an
@@ -54,7 +56,6 @@ SUBTRACT_MEAN = jnp.array([label.endswith("_centered") for label in TRACE_LABELS
 SUBTRACT_SYNAPSE_MEAN = jnp.array(
     [label.endswith("_syncentered") for label in TRACE_LABELS]
 )
-TRIAL_WINDOW_LENGTH = 10.0  # Weight updates are summed over windows of this length
 
 
 class MultiTraceEligibility(GatedEligibility):
@@ -152,20 +153,11 @@ class MultiDeltaVGatedLIFNetwork(GatedLIFNetwork):
         return jnp.zeros_like(state.W)
 
 
-def make_config(key, noise_level, initial_weight):
-    # Perturbed neuron and its unperturbed twin (balancing disabled, such that the twin cannot drift away). The
-    # background E synapse and the synapse to be learned both have weight initial_weight. Every trial receives its own
-    # input spike trains, drawn from the input key in its args.
-    config = create_single_synapse_config(
-        key,
-        network_cls=MultiDeltaVGatedLIFNetwork,
-        twin=True,
-        background_weight=initial_weight,
-        learned_weight=initial_weight,
-        noise_floor=noise_level,
+def make_config(params: SingleSynapseParams, key, t1):
+    # Every trial receives its own input spike trains, drawn from the input key in its args
+    return build_single_synapse_config(
+        params, t1=t1, network_cls=MultiDeltaVGatedLIFNetwork, key=key
     )
-    config.base_network_kwargs["tau_eligibility"] = 0.01
-    return config
 
 
 def save_fn(t, x: SystemState, args):
@@ -176,60 +168,19 @@ def save_fn(t, x: SystemState, args):
     )
 
 
-def main():
+def run(params: SingleSynapseParams, settings, output_file: str):
     start = time.time()
-    parser = argparse.ArgumentParser()
-
-    parser.add_argument(
-        "--output_file", type=str, default=None, help="Output file name"
+    assert settings.trial_window_length % settings.chunk_length == 0, (
+        "trial_window_length must be divisible by chunk_length"
     )
-    parser.add_argument(
-        "--noise_level",
-        type=float,
-        default=1e-9,
-        help="Min noise std for the synaptic noise",
-    )
-    parser.add_argument(
-        "--initial_weight",
-        type=float,
-        default=1.0,
-        help="Initial weight for the background E synapse",
-    )
-    parser.add_argument("--key_seed", type=int, default=0, help="Random key seed")
-    parser.add_argument(
-        "--n_trials",
-        type=int,
-        default=1000,
-        help="Number of trials simulated in parallel",
-    )
-    parser.add_argument(
-        "--t1", type=float, default=150.0, help="End time of the simulation"
-    )
-    parser.add_argument(
-        "--start_save",
-        type=float,
-        default=50.0,
-        help="Time from which to accumulate weight updates",
-    )
-    parser.add_argument(
-        "--chunk_length",
-        type=float,
-        default=0.25,
-        help="Simulation is run in chunks of this length to reduce memory usage.",
+    assert settings.start_save % settings.trial_window_length == 0, (
+        "start_save must be divisible by trial_window_length"
     )
 
-    args = parser.parse_args()
-    assert TRIAL_WINDOW_LENGTH % args.chunk_length == 0, (
-        "TRIAL_WINDOW_LENGTH must be divisible by chunk_length"
-    )
-    assert args.start_save % TRIAL_WINDOW_LENGTH == 0, (
-        "start_save must be divisible by TRIAL_WINDOW_LENGTH"
-    )
-
-    B = args.n_trials
+    B = settings.n_trials
     configs = [
-        make_config(key, args.noise_level, args.initial_weight)
-        for key in jr.split(jr.PRNGKey(args.key_seed), B)
+        make_config(params, key, settings.t1)
+        for key in jr.split(jr.PRNGKey(params.seed), B)
     ]
     assert jnp.all(configs[0].lr == 0.0), "Multi Delta_V requires frozen weights"
 
@@ -244,10 +195,10 @@ def main():
     )
     solver = dfx.EulerHeun()
     dt = configs[0].dt
-    steps_per_chunk = int(round(args.chunk_length / dt))
-    n_chunks = int(round(args.t1 / args.chunk_length))
-    first_saved_chunk = int(round(args.start_save / args.chunk_length))
-    chunks_per_window = int(round(TRIAL_WINDOW_LENGTH / args.chunk_length))
+    steps_per_chunk = int(round(settings.chunk_length / dt))
+    n_chunks = int(round(settings.t1 / settings.chunk_length))
+    first_saved_chunk = int(round(settings.start_save / settings.chunk_length))
+    chunks_per_window = int(round(settings.trial_window_length / settings.chunk_length))
 
     # Per-chunk sums, shape (n_saved_chunks, B, N_TRACES)
     task_updates = []
@@ -258,14 +209,14 @@ def main():
     )
 
     for chunk in range(n_chunks):
-        t0 = chunk * args.chunk_length
+        t0 = chunk * settings.chunk_length
         save_at = SaveAt(ts=t0 + dt * jnp.arange(1, steps_per_chunk + 1), fn=save_fn)
         sols = solve_ODE_batched(
             models=models,
             solver=solver,
             # Pass times as arrays rather than floats, such that they are not static and the jit cache is reused
             t0=jnp.asarray(t0, dtype=jnp.float64),
-            t1=jnp.asarray(t0 + args.chunk_length, dtype=jnp.float64),
+            t1=jnp.asarray(t0 + settings.chunk_length, dtype=jnp.float64),
             dt0=dt,
             y0s=y0s,
             save_at=save_at,
@@ -289,13 +240,13 @@ def main():
         eligibility_sums.append(eligibility.sum(1))
         rpe_sum += rpe.sum()
 
-    # Sum the chunks into windows of TRIAL_WINDOW_LENGTH: shape (n_windows, B, N_TRACES)
+    # Sum the chunks into windows of settings.trial_window_length: shape (n_windows, B, N_TRACES)
     to_windows = (
         lambda x: jnp.stack(x).reshape(-1, chunks_per_window, B, N_TRACES).sum(1)
     )
 
     jnp.savez(
-        args.output_file,
+        output_file,
         delta_Vs=DELTA_VS,
         trace_labels=np.array(TRACE_LABELS),
         task_updates=to_windows(task_updates),
@@ -304,8 +255,18 @@ def main():
         mean_rpe=rpe_sum / (len(task_updates) * B * steps_per_chunk),
     )
 
+    write_info(
+        output_file, params=params, settings=settings, config=configs[0].to_jsonable()
+    )
+
     end = time.time()
     print(f"Simulation completed in {end - start:.2f} seconds")
+
+
+def main():
+    args = run_parser("Simulate the single synapse learning task").parse_args()
+    _, params, settings = load_variant(args)
+    run(params, settings, args.output_file)
 
 
 if __name__ == "__main__":

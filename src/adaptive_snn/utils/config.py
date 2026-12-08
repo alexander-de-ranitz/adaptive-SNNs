@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Callable
@@ -16,6 +15,11 @@ from adaptive_snn.models.networks import AbstractNeuronModel, Agent, LIFNetwork
 from adaptive_snn.models.reward_prediction import (
     AbstractRewardPredictor,
     NullRewardPredictor,
+)
+from adaptive_snn.utils.metadata import (
+    callable_source,
+    to_jsonable,
+    write_info,
 )
 
 
@@ -84,6 +88,11 @@ class SimulationConfig:
     key: int | Array = 0
     save_file: str | None = None
     additional_args: dict[str, Any] = eqx.field(default_factory=lambda: {})
+
+    # Task parameters this config was built from and settings of the experiment it is part of (dataclasses); they are
+    # saved in the info file, but not used by the simulation itself
+    params: Any = None
+    settings: Any = None
 
     def __post_init__(self) -> None:
         self._validate_scalars()
@@ -156,50 +165,44 @@ class SimulationConfig:
         path.parent.mkdir(parents=True, exist_ok=True)
 
     @staticmethod
-    def _format_callable_source(fn: Callable[..., Any]) -> str:
-        """Return the source of a callable, falling back to its repr."""
-        try:
-            return inspect.getsource(fn).strip() + "\n"
-        except (OSError, TypeError) as e:
-            return f"{fn!r} (source unavailable: {e})\n"
+    def _save_at_to_jsonable(value: Any) -> Any:
+        """Source of the save function(s) attached to a SaveAt."""
+        subs = getattr(value, "subs", None)
+        if subs is None:
+            return None
+        subs_list = list(subs) if isinstance(subs, (list, tuple)) else [subs]
+        sources = [
+            callable_source(sub.fn)
+            for sub in subs_list
+            if getattr(sub, "fn", None) is not None
+        ]
+        if not sources:
+            return repr(value)
+        return sources[0] if len(sources) == 1 else sources
 
-    def _format_save_at(self, value: Any) -> str:
-        """Return the source of the save function(s) attached to a SaveAt."""
-        try:
-            subs = getattr(value, "subs", None)
-            if subs is None:
-                return "None\n"
-            subs_list = list(subs) if isinstance(subs, (list, tuple)) else [subs]
-            lines = []
-            for sub in subs_list:
-                save_fn = getattr(sub, "fn", None)
-                if save_fn is None:
-                    continue
-                lines.append(self._format_callable_source(save_fn).rstrip("\n"))
-            if not lines:
-                return f"{value!r}\n"
-            return "\n".join(lines) + "\n"
-        except Exception as e:
-            return f"Could not retrieve save_at function source code: {e}\n"
+    def to_jsonable(self) -> dict[str, Any]:
+        """All fields as JSON values; callables are given by their source code. Fields that cannot be converted are
+        replaced by the error, such that writing the info file (which may happen after a long simulation) never fails.
+        """
+        result = {}
+        for field in fields(self):
+            if field.name in ("params", "settings"):
+                continue
+            value = getattr(self, field.name)
+            try:
+                if field.name == "save_at":
+                    result[field.name] = self._save_at_to_jsonable(value)
+                else:
+                    result[field.name] = to_jsonable(value)
+            except Exception as e:
+                result[field.name] = f"Could not convert {type(value)} to JSON: {e!r}"
+        return result
 
     def print_to_file(self) -> None:
-        log_path = Path(self.normalized_save_file()).with_suffix("")
-        info_file = f"{log_path}_info.txt"
-
-        with open(info_file, "w", encoding="utf-8") as f:
-            for field in fields(self):
-                value = getattr(self, field.name)
-
-                if field.name == "save_at":
-                    f.write(f"{field.name}:\n")
-                    f.write(self._format_save_at(value))
-                    continue
-
-                # Print the source for any callable field (plain functions and
-                # lambdas alike); classes fall through to their repr.
-                if callable(value) and not isinstance(value, type):
-                    f.write(f"{field.name}:\n")
-                    f.write(self._format_callable_source(value))
-                    continue
-
-                f.write(f"{field.name}: {value}\n")
+        """Write the metadata of this process, the params, the settings and the full config to <save_file>_info.json."""
+        write_info(
+            self.normalized_save_file(),
+            params=self.params,
+            settings=self.settings,
+            config=self.to_jsonable(),
+        )

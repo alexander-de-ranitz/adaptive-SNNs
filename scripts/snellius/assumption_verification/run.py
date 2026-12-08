@@ -2,7 +2,7 @@ import jax
 
 jax.config.update("jax_enable_x64", True)
 
-import argparse
+from dataclasses import replace
 from pathlib import Path
 
 import equinox as eqx
@@ -12,11 +12,14 @@ import numpy as np
 from diffrax import SaveAt
 
 from adaptive_snn.models.networks import LIFNetwork, LIFState
-from adaptive_snn.simulation_configs.single_synapse_config import (
-    create_single_synapse_config,
+from adaptive_snn.simulation_configs.single_synapse import (
+    SingleSynapseParams,
+    build_single_synapse_config,
 )
+from adaptive_snn.utils.metadata import write_info
 from adaptive_snn.utils.runner import run_batched_simulation, run_simulation
 from adaptive_snn.utils.save_helper import save_part_of_state
+from scripts.snellius._templates.experiment import load_variant, run_parser
 
 # Neuron 0 is an unperturbed reference; neuron i + 1 receives pulses of AMPLITUDES[i]
 AMPLITUDES = np.array([5e-9, 10e-9, 20e-9, 0.0, -5e-9, -10e-9, -20e-9])
@@ -80,18 +83,14 @@ class NoisePulseNetwork(LIFNetwork):
         )
 
 
-def make_config(key, t1, pulse_amps, balance, save_at):
+def make_config(params: SingleSynapseParams, key, t1, pulse_amps, save_at):
     # The config draws the input spike trains from the input key in args, so that every simulation in a batch
     # receives its own input. All neurons of a simulation receive identical inputs.
-    config = create_single_synapse_config(
-        key,
-        network_cls=NoisePulseNetwork,
-        N_neurons=N_NEURONS,
-        background_weight=1.0,
-        learned_weight=1.0,
-        noise_floor=0.0,
-        balance=balance,
+    config = build_single_synapse_config(
+        replace(params, N_neurons=N_NEURONS),
         t1=t1,
+        network_cls=NoisePulseNetwork,
+        key=key,
     )
     config.save_at = save_at
     config.additional_args["pulse_amps"] = jnp.asarray(pulse_amps)
@@ -99,7 +98,7 @@ def make_config(key, t1, pulse_amps, balance, save_at):
 
 
 def compute_perturbation_response(
-    output_file: Path, n_sims=500, n_epochs=70, warmup_time=100.0, seed=9999
+    params: SingleSynapseParams, settings, output_file: Path
 ):
     """Estimate dy(t)/dg and dV(t)/dg from the difference between pulsed neurons and the reference neuron.
 
@@ -110,17 +109,18 @@ def compute_perturbation_response(
     spike resets. Saved per epoch: the reference voltage at the start of the pulse step and the total spike
     difference after the pulse, to test the voltage dependence of m(t).
     """
+    n_sims, n_epochs = settings.n_sims, settings.n_epochs
     output_file.parent.mkdir(parents=True, exist_ok=True)
     pulse_amps = np.concatenate([[0.0], AMPLITUDES])
-    key = jr.PRNGKey(seed)
+    key = jr.PRNGKey(params.seed)
     warmup_key, sims_key = jr.split(key)
 
     # Warm up the network to reach a steady state (I weights balanced, filters settled)
     warmup_config = make_config(
+        params,
         warmup_key,
-        t1=warmup_time,
+        t1=settings.warmup_time,
         pulse_amps=np.zeros(N_NEURONS),
-        balance=0.01,
         save_at=SaveAt(t1=True, fn=lambda t, x, args: save_part_of_state(x, S=True)),
     )
     sol, _ = run_simulation(
@@ -144,10 +144,11 @@ def compute_perturbation_response(
     for sim_key in jr.split(sims_key, n_sims):
         configs.append(
             make_config(
+                # Freeze the I weights, so that the neurons only differ by the pulses
+                replace(params, balance=jnp.nan),
                 sim_key,
                 t1=n_steps * dt,
                 pulse_amps=pulse_amps,
-                balance=jnp.nan,  # Freeze I weights so the neurons only differ by the pulses
                 save_at=SaveAt(steps=True, fn=save_fn),
             )
         )
@@ -201,31 +202,21 @@ def compute_perturbation_response(
         dt=dt,
         pulse_offset=PULSE_OFFSET,
     )
+    write_info(
+        output_file.with_suffix(".npz"),
+        params=params,
+        settings=settings,
+        config=configs[0].to_jsonable(),
+    )
     for A, applied in zip(AMPLITUDES, applied_amps.T):
         print(f"A={A * 1e9:+.0f} nS: mean applied {applied.mean() * 1e9:+.2f} nS")
 
 
+def main():
+    args = run_parser("Estimate the perturbation response").parse_args()
+    _, params, settings = load_variant(args)
+    compute_perturbation_response(params, settings, Path(args.output_file))
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--output_file",
-        type=str,
-        default="results/assumption_verification/perturbation_response_summary",
-        help="Output path without extension; the summary is saved as <output_file>.npz",
-    )
-    parser.add_argument("--key_seed", type=int, default=9999, help="Random key seed")
-    parser.add_argument(
-        "--n_sims", type=int, default=500, help="Simulations run in parallel"
-    )
-    parser.add_argument(
-        "--n_epochs", type=int, default=70, help="Pulses per neuron per simulation"
-    )
-    parser.add_argument("--warmup_time", type=float, default=100.0)
-    args = parser.parse_args()
-    compute_perturbation_response(
-        Path(args.output_file),
-        n_sims=args.n_sims,
-        n_epochs=args.n_epochs,
-        warmup_time=args.warmup_time,
-        seed=args.key_seed,
-    )
+    main()

@@ -8,8 +8,9 @@ from diffrax import SaveAt
 from matplotlib import pyplot as plt
 from scipy.optimize import curve_fit
 
-from adaptive_snn.simulation_configs.single_synapse_config import (
-    create_single_synapse_config,
+from adaptive_snn.simulation_configs.single_synapse import (
+    SingleSynapseParams,
+    build_single_synapse_config,
 )
 from adaptive_snn.utils.runner import run_simulation
 from adaptive_snn.utils.save_helper import save_part_of_state
@@ -22,8 +23,12 @@ def plot_noise_level_STA():
     min_noises = [1e-10, 1e-9, 10e-9]
     for i, noise_level in enumerate(min_noises):
         key = jr.fold_in(key, i)
-        config = create_single_synapse_config(
-            key, learned_weight=1.0, noise_floor=noise_level, balance=0.01, t1=510
+        config = build_single_synapse_config(
+            SingleSynapseParams(
+                learned_weight=1.0, noise_floor=noise_level, balance=0.01
+            ),
+            t1=510,
+            key=key,
         )
 
         save_at = SaveAt(
@@ -62,8 +67,8 @@ def plot_STA_voltage_trace():
 
     key = jr.PRNGKey(26358)
 
-    config = create_single_synapse_config(
-        key, learned_weight=1.0, noise_floor=0.0, t1=100
+    config = build_single_synapse_config(
+        SingleSynapseParams(learned_weight=1.0, noise_floor=0.0), t1=100, key=key
     )
     config.save_at = save_at
     config.save_file = "results/STA_voltage_trace.npz"
@@ -131,8 +136,8 @@ def plot_perturbation_by_voltage():
 
     key = jr.PRNGKey(26358)
 
-    config = create_single_synapse_config(
-        key, learned_weight=1.0, noise_floor=10e-9, t1=500
+    config = build_single_synapse_config(
+        SingleSynapseParams(learned_weight=1.0, noise_floor=10e-9), t1=500, key=key
     )
     config.save_at = save_at
     config.save_file = "results/STA_perturbation_by_voltage.npz"

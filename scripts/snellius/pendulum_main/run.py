@@ -1,22 +1,30 @@
+"""Train the pendulum network of one variant of an experiment, for all seeds of its settings in one batch.
+
+Used by pendulum_main and its ablations: python -m scripts.snellius.pendulum_main.run --experiment <module> --variant
+<name>. The settings must have seeds, chunk_times and saves_per_second (see pendulum_main/experiment.py).
+"""
+
 import re
 
 import jax
 
 jax.config.update("jax_enable_x64", True)
 
-import argparse
 import time
+from dataclasses import replace
 
 import equinox as eqx
 from diffrax import SaveAt
 from jax import numpy as jnp
-from jax import random as jr
 from jaxtyping import Array
 
 from adaptive_snn.models.agent_env_system import SystemState
-from adaptive_snn.models.networks import EligibilityLIFNetwork, GatedLIFNetwork
-from adaptive_snn.simulation_configs.pendulum_AC_config import create_pendulum_AC_config
+from adaptive_snn.simulation_configs.pendulum import (
+    PendulumParams,
+    build_pendulum_config,
+)
 from adaptive_snn.utils.runner import run_batched_simulation
+from scripts.snellius._templates.experiment import load_variant, run_parser
 
 
 class PendulumSavedState(eqx.Module):
@@ -50,71 +58,9 @@ class PendulumSavedState(eqx.Module):
     )
 
 
-def main():
-    print(f"Jax is using device: {jax.devices()[0]}")
-
-    parser = argparse.ArgumentParser(
-        description="Run network simulation with specified parameters"
-    )
-    parser.add_argument(
-        "--output_file",
-        type=str,
-        default="results/default_folder/results/pendulum",
-        help="Path to save the simulation results",
-    )
-    parser.add_argument(
-        "--delta_V_exponent",
-        type=str,
-        default="None",
-        help="Exponent for the gating function steepness (delta_V = 2^delta_V_exponent)",
-    )
-    parser.add_argument(
-        "--lr",
-        type=float,
-        default=750.0,
-        help="Learning rate for the network",
-    )
-    parser.add_argument(
-        "--centering",
-        type=str,
-        choices=["neuron", "none"],
-        default="neuron",
-        help="Centering of the gated eligibility: subtract the running mean of each neuron's gated perturbation "
-        "(neuron), or not (none, used for the uncentered ablation)",
-    )
-
-    args = parser.parse_args()
-    N_neurons = 1000
-    if args.delta_V_exponent != "None":
-        # delta_V == inf is used to indicate the spike-gated variant of the gated learning rule
-        if float(args.delta_V_exponent) == jnp.inf:
-            delta_V = jnp.inf
-        else:
-            delta_V = jnp.power(
-                jnp.float64(2), jnp.float64(float(args.delta_V_exponent))
-            )
-        model = GatedLIFNetwork
-    else:
-        # The ungated rule has a zero-mean eligibility and is not centered
-        delta_V = None
-        model = EligibilityLIFNetwork
-    encoding_grid_shape = (16, 16)
-
-    params = [
-        {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 10101},
-        {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 20202},
-        {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 30303},
-        {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 40404},
-        {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 50505},
-    ]
-    # params = [
-    #     {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 11111},
-    #     {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 22222},
-    #     {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 33333},
-    #     {"lr": float(args.lr)/jnp.sqrt(2.0), "noise_floor": 5e-9, "key_seed": 11111},
-    #     {"lr": float(args.lr)/jnp.sqrt(2.0), "noise_floor": 5e-9, "key_seed": 22222},
-    #     {"lr": float(args.lr)/jnp.sqrt(2.0), "noise_floor": 5e-9, "key_seed": 33333},
-    # ]
+def make_save_fn(params: PendulumParams):
+    N_neurons = params.N_neurons
+    encoding_grid_shape = params.encoding_grid_shape
 
     def save_fn(t, x: SystemState, args):
         total_charge = jnp.abs(x.agent_state.network_state.charge_in) + jnp.abs(
@@ -199,48 +145,26 @@ def main():
             ),
         )
 
+    return save_fn
+
+
+def train(params: PendulumParams, settings, output_file: str):
+    """Train params for every seed in settings.seeds, in one batch. Results are saved per seed and chunk to
+    <output_file>_cfg_<i>_lr_<lr>_noise_floor_<noise_floor>_key_seed_<seed>_chunk_<chunk>.npz"""
+    save_fn = make_save_fn(params)
     configs = []
-    env_kwargs = {
-        "initial_angle_range": (-5 * jnp.pi / 180, 5 * jnp.pi / 180),
-        "initial_angular_velocity_range": (-10 * jnp.pi / 180, 10 * jnp.pi / 180),
-        "max_allowed_angle": 30 * jnp.pi / 180,
-        "max_allowed_angular_velocity": 90 * jnp.pi / 180,
-        "max_episode_time": 2.0,
-    }
-
-    for i, p in enumerate(params):
-        cfg = create_pendulum_AC_config(
-            N_neurons=N_neurons,
-            model_cls=model,
-            encoding_grid_shape=encoding_grid_shape,
-            key=jr.PRNGKey(p["key_seed"]),
-            **env_kwargs,
-        )
-        cfg.additional_args["subtract_mean_perturbation"] = jnp.asarray(
-            args.centering == "neuron"
-        )
-        cfg.lr = jnp.asarray(p["lr"])
-        cfg.noise_floor = jnp.asarray(p["noise_floor"])
-        cfg.base_network_kwargs["tau_spike_filter"] = jnp.asarray(100e-3)
-        # The final balance rate is read from args (rather than fixed in the schedule), such that it is batchable
-        cfg.additional_args["balance_rate"] = jnp.asarray(0.1)
-        cfg.get_balance_rate = lambda t, state, args: jnp.max(
-            jnp.array([15 - t * 15 / 100, args["balance_rate"]])
-        )
-        cfg.critic_lr = 0.05
-        cfg.reward_predictor_kwargs["tau_filtered_input"] = 0.1
-        if delta_V is not None:
-            cfg.delta_V = jnp.asarray(delta_V)
-        cfg.tau_charge = jnp.asarray(1.0)
+    for i, seed in enumerate(settings.seeds):
+        seed_params = replace(params, seed=seed)
+        cfg = build_pendulum_config(seed_params, t1=settings.chunk_times[-1])
+        cfg.settings = settings
         cfg.save_file = (
-            args.output_file + f"_cfg_{i}_" + "_".join(f"{k}_{v}" for k, v in p.items())
+            output_file
+            + f"_cfg_{i}_lr_{seed_params.lr}_noise_floor_{seed_params.noise_floor}_key_seed_{seed}"
         )
-        cfg.t1 = 3000
-
         configs.append(cfg)
 
     start_time = time.time()
-    chunk_times = [0.0, 1000, 2000, 3000]
+    chunk_times = settings.chunk_times
     N_chunks = len(chunk_times) - 1
     t_prev = chunk_times[0]
     y0s = None
@@ -255,7 +179,10 @@ def main():
             cfg.t0 = chunk_t0
             cfg.t1 = chunk_t1
             cfg.save_at = SaveAt(
-                ts=jnp.linspace(cfg.t0, cfg.t1, int(5 * (cfg.t1 - cfg.t0))), fn=save_fn
+                ts=jnp.linspace(
+                    cfg.t0, cfg.t1, int(settings.saves_per_second * (cfg.t1 - cfg.t0))
+                ),
+                fn=save_fn,
             )
             if re.search(r"_chunk_\d+$", cfg.save_file):
                 cfg.save_file = re.sub(r"_chunk_\d+$", f"_chunk_{chunk}", cfg.save_file)
@@ -282,6 +209,24 @@ def main():
 
     end_time = time.time()
     print(f"Total simulation time: {end_time - start_time:.2f} seconds.")
+
+
+def main():
+    print(f"Jax is using device: {jax.devices()[0]}")
+    parser = run_parser("Train the pendulum network of one variant of an experiment")
+    parser.add_argument(
+        "--smoke",
+        action="store_true",
+        help="Smoke test: 100 neurons, 2 seeds, two chunks of 0.4 s",
+    )
+    args = parser.parse_args()
+    _, params, settings = load_variant(args)
+    if args.smoke:
+        params = replace(params, N_neurons=100)
+        settings = replace(
+            settings, seeds=settings.seeds[:2], chunk_times=(0.0, 0.4, 0.8)
+        )
+    train(params, settings, args.output_file)
 
 
 if __name__ == "__main__":

@@ -1,16 +1,27 @@
-"""Shared qcg-pilotjob launch helper for Snellius runs"""
+"""Launch every variant of an experiment as a qcg-pilotjob job (see scripts/snellius/_templates/experiment.py).
+
+    python scripts/snellius/_templates/launch.py --output_dir <dir> --experiment <experiment module> [--gpu] [--num_cores N]
+
+The metadata of the launch, the experiment settings and the params of every variant are written to
+<output_dir>/run_info.json; the results and logs go to <output_dir>/results and <output_dir>/logs.
+"""
 
 import argparse
+import importlib
 import os
 import shlex
 import sys
-from collections.abc import Iterable, Mapping
 from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(
+    0, str(REPO_ROOT)
+)  # To import the experiment modules (scripts.snellius...)
 
 from qcg.pilotjob.api.job import Jobs
 from qcg.pilotjob.api.manager import LocalManager
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+from adaptive_snn.utils.metadata import collect_metadata, to_jsonable, write_json
 
 # Server args needed for GPU sweeps driven through SLURM/qcg-pilotjob.
 _GPU_SERVER_ARGS = [
@@ -21,25 +32,6 @@ _GPU_SERVER_ARGS = [
     "--envschema",
     "slurm",
 ]
-
-
-def parse_output_dir() -> tuple[Path, Path]:
-    """Parse ``--output_dir`` and return the created ``(log_dir, results_dir)``."""
-    parser = argparse.ArgumentParser(description="Launch jobs on Snellius")
-    parser.add_argument(
-        "--output_dir",
-        type=str,
-        default="results/default_folder/",
-        help="Directory to store output files",
-    )
-    args = parser.parse_args()
-
-    base = Path(args.output_dir) if args.output_dir else REPO_ROOT
-    log_dir = base / "logs"
-    results_dir = base / "results"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    results_dir.mkdir(parents=True, exist_ok=True)
-    return log_dir, results_dir
 
 
 def _bash_script(module_path: str, cmd_args: list[str], pin_core: bool = False) -> str:
@@ -71,28 +63,27 @@ def _bash_script(module_path: str, cmd_args: list[str], pin_core: bool = False) 
 
 
 def build_jobs(
-    module_path: str,
-    param_grid: Iterable[tuple[str, Mapping[str, object]]],
+    run_module: str,
+    experiment_module: str,
+    variants: list[str],
     log_dir: Path,
     results_dir: Path,
     gpu: bool = False,
     num_cores: int = 1,
 ) -> Jobs:
-    """Build one job per (name, {cli_flag: value}) entry in param_grid.
-
-    --output_file <results_dir>/<name>is appended to every job's args.
-    Set gpu=True to add a GPU to the allocation.
-    """
+    """Build one job per variant, which runs run_module with --experiment, --variant and
+    --output_file <results_dir>/<variant>. Set gpu=True to add a GPU to the allocation."""
     jobs = Jobs()
-    for name, params in param_grid:
-        cmd_args: list[str] = []
-        for flag, value in params.items():
-            cmd_args += [flag, str(value)]
-        cmd_args += ["--output_file", str(results_dir / name)]
-
-        script = _bash_script(
-            module_path, cmd_args, pin_core=not gpu and num_cores == 1
-        )
+    for name in variants:
+        cmd_args = [
+            "--experiment",
+            experiment_module,
+            "--variant",
+            name,
+            "--output_file",
+            str(results_dir / name),
+        ]
+        script = _bash_script(run_module, cmd_args, pin_core=not gpu and num_cores == 1)
         stdout = str(log_dir / f"job.out.{name}")
         stderr = str(log_dir / f"job.err.{name}")
 
@@ -145,3 +136,48 @@ def submit(jobs: Jobs, *, gpu: bool = False) -> None:
         manager.finish()
     except Exception as e:
         print(f"ERROR during job submission or execution: {repr(e)}", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Launch the variants of an experiment")
+    parser.add_argument("--output_dir", type=str, default="results/default_folder/")
+    parser.add_argument(
+        "--experiment",
+        type=str,
+        required=True,
+        help="Module of the experiment, e.g. scripts.snellius.pendulum_main.experiment",
+    )
+    parser.add_argument("--gpu", action="store_true", help="Give every job a GPU")
+    parser.add_argument("--num_cores", type=int, default=1, help="Cores per job")
+    args = parser.parse_args()
+
+    experiment = importlib.import_module(args.experiment)
+    output_dir = Path(args.output_dir)
+    log_dir, results_dir = output_dir / "logs", output_dir / "results"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    results_dir.mkdir(parents=True, exist_ok=True)
+
+    write_json(
+        output_dir / "run_info.json",
+        {
+            "metadata": collect_metadata(),
+            "experiment": args.experiment,
+            "run_module": experiment.RUN_MODULE,
+            "settings": to_jsonable(experiment.SETTINGS),
+            "variants": to_jsonable(experiment.VARIANTS),
+        },
+    )
+    jobs = build_jobs(
+        experiment.RUN_MODULE,
+        args.experiment,
+        list(experiment.VARIANTS),
+        log_dir,
+        results_dir,
+        gpu=args.gpu,
+        num_cores=args.num_cores,
+    )
+    submit(jobs, gpu=args.gpu)
+
+
+if __name__ == "__main__":
+    main()

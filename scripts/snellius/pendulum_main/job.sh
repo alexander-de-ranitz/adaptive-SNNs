@@ -14,7 +14,8 @@ REPO_DIR="${REPO_DIR:-$HOME/adaptive_SNNs}"
 scancel -u "$USER" --name="$SLURM_JOB_NAME" --state=PENDING
 
 export JOB_NAME="pendulum_main_lower_noise_half_lr"
-export LAUNCH_SCRIPT="scripts/snellius/pendulum_main/launch.py"
+export LAUNCH_SCRIPT="scripts/snellius/_templates/launch.py"
+export LAUNCH_ARGS="--experiment scripts.snellius.pendulum_main.experiment --gpu --num_cores 16"
 export JAX_PLATFORM="cuda"
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0,1}"
 

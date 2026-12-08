@@ -17,8 +17,9 @@ from adaptive_snn.models.networks import (
     EligibilityLIFState,
     GatedLIFNetwork,
 )
-from adaptive_snn.simulation_configs.single_synapse_config import (
-    create_single_synapse_config,
+from adaptive_snn.simulation_configs.single_synapse import (
+    SingleSynapseParams,
+    build_single_synapse_config,
 )
 from adaptive_snn.utils.runner import run_simulation
 
@@ -123,14 +124,12 @@ def compute_eligibility_changes_around_spikes(sol) -> list[tuple[float, float]]:
 
 
 def run_sim(id, key):
-    config = create_single_synapse_config(
-        key,
-        network_cls=NoDecayGatedLIFNetwork,
-        learned_weight=5.0,
-        noise_floor=1e-9,
+    config = build_single_synapse_config(
+        SingleSynapseParams(learned_weight=5.0, noise_floor=1e-9, delta_V=0.5**13),
         t1=30,
+        network_cls=NoDecayGatedLIFNetwork,
+        key=key,
     )
-    config.delta_V = 0.5**13
 
     def save_fn(t, x: SystemState, args):
         pre_synaptic_spikes = args["input_spike_fn"](t, None, args)[

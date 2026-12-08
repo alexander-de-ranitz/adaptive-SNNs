@@ -7,18 +7,22 @@ from diffrax import SaveAt
 from jax import numpy as jnp
 from matplotlib import pyplot as plt
 
-from adaptive_snn.simulation_configs.single_synapse_config import (
-    create_single_synapse_config,
+from adaptive_snn.simulation_configs.single_synapse import (
+    SingleSynapseParams,
+    build_single_synapse_config,
 )
 from adaptive_snn.utils.runner import run_simulation
 
 
 def main():
-    cfg = create_single_synapse_config(
-        jr.PRNGKey(0), balance=0.01, balance_rate=5.0, noise_floor=1e-9, t1=200
+    cfg = build_single_synapse_config(
+        SingleSynapseParams(
+            balance=0.01, balance_rate=5.0, noise_floor=1e-9, tau_spike_filter=1.0
+        ),
+        t1=200,
+        key=jr.PRNGKey(0),
     )
     cfg.save_file = "results/single_neuron_balancing.npz"
-    cfg.base_network_kwargs["tau_spike_filter"] = 1.0
 
     def save_fn(t, x, args):
         return (

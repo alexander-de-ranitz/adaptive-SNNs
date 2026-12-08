@@ -1,5 +1,6 @@
 import argparse
 import glob
+import json
 import re
 from pathlib import Path
 
@@ -35,8 +36,17 @@ def parse_params(path):
 
 
 def parse_info(path):
-    """Read scalar settings from the _info.txt written next to the npz."""
+    """Read scalar settings from the _info.json (or, for older results, _info.txt) written next to the npz."""
     info = {}
+    json_path = Path(re.sub(r"\.npz$", "_info.json", path))
+    if json_path.exists():
+        config = json.loads(json_path.read_text())["config"]
+        info["actor_warmup_time"] = float(config["actor_warmup_time"])
+        if "max_episode_time" in config["environment_kwargs"]:
+            info["max_episode_time"] = float(
+                config["environment_kwargs"]["max_episode_time"]
+            )
+        return info
     info_path = re.sub(r"\.npz$", "_info.txt", path)
     try:
         text = Path(info_path).read_text()

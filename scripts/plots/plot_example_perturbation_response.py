@@ -32,8 +32,9 @@ from diffrax import SaveAt
 from matplotlib import pyplot as plt
 
 from adaptive_snn.models.networks import LIFNetwork, LIFState
-from adaptive_snn.simulation_configs.single_synapse_config import (
-    create_single_synapse_config,
+from adaptive_snn.simulation_configs.single_synapse import (
+    SingleSynapseParams,
+    build_single_synapse_config,
 )
 from adaptive_snn.utils.runner import run_batched_simulation, run_simulation
 from adaptive_snn.utils.save_helper import save_part_of_state
@@ -94,15 +95,17 @@ class SinglePulseNetwork(LIFNetwork):
 def make_config(key, t0, t1, save_at, pulse_step=-1, g_offset=0.0, balance=jnp.nan):
     """Config of two neurons with identical inputs, drawn from key per absolute time step (so the inputs of a run
     started at t0 > 0 continue those of a run started at 0 with the same key). pulse_step = -1 means no pulse."""
-    config = create_single_synapse_config(
-        key,
-        network_cls=SinglePulseNetwork,
-        N_neurons=2,
-        background_weight=1.0,
-        learned_weight=1.0,
-        noise_floor=0.0,
-        balance=balance,
+    config = build_single_synapse_config(
+        SingleSynapseParams(
+            N_neurons=2,
+            background_weight=1.0,
+            learned_weight=1.0,
+            noise_floor=0.0,
+            balance=balance,
+        ),
         t1=t1,
+        network_cls=SinglePulseNetwork,
+        key=key,
     )
     config.t0 = t0
     config.save_at = save_at
