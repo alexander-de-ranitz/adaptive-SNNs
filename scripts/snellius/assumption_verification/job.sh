@@ -13,6 +13,5 @@ REPO_DIR="${REPO_DIR:-$HOME/adaptive_SNNs}"
 export JOB_NAME="assumption_verification"
 export LAUNCH_SCRIPT="scripts/snellius/assumption_verification/launch.py"
 export JAX_PLATFORM="cpu"
-export COPY_ON_EXIT="1"
 
 source "$REPO_DIR/scripts/snellius/_templates/job_template.sh"

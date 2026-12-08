@@ -14,11 +14,7 @@ from jax import random as jr
 from jaxtyping import Array
 
 from adaptive_snn.models.agent_env_system import SystemState
-from adaptive_snn.models.networks import (
-    EligibilityLIFNetwork,
-    GatedLIFNetwork,
-    SynapseCenteredGatedLIFNetwork,
-)
+from adaptive_snn.models.networks import EligibilityLIFNetwork, GatedLIFNetwork
 from adaptive_snn.simulation_configs.pendulum_AC_config import create_pendulum_AC_config
 from adaptive_snn.utils.runner import run_batched_simulation
 
@@ -81,9 +77,10 @@ def main():
     parser.add_argument(
         "--centering",
         type=str,
-        choices=["neuron", "synapse"],
+        choices=["neuron", "none"],
         default="neuron",
-        help="Centering of the gated eligibility: subtract the running mean per neuron or per synapse",
+        help="Centering of the gated eligibility: subtract the running mean of each neuron's gated perturbation "
+        "(neuron), or not (none, used for the uncentered ablation)",
     )
 
     args = parser.parse_args()
@@ -96,28 +93,28 @@ def main():
             delta_V = jnp.power(
                 jnp.float64(2), jnp.float64(float(args.delta_V_exponent))
             )
-        model = (
-            SynapseCenteredGatedLIFNetwork
-            if args.centering == "synapse"
-            else GatedLIFNetwork
-        )
+        model = GatedLIFNetwork
     else:
         # The ungated rule has a zero-mean eligibility and is not centered
-        if args.centering == "synapse":
-            raise ValueError(
-                "Per-synapse centering requires a gated rule (set --delta_V_exponent)"
-            )
         delta_V = None
         model = EligibilityLIFNetwork
     encoding_grid_shape = (16, 16)
 
     params = [
-        {"lr": float(args.lr), "noise_floor": 20e-9, "key_seed": 10101},
-        {"lr": float(args.lr), "noise_floor": 20e-9, "key_seed": 20202},
-        {"lr": float(args.lr), "noise_floor": 20e-9, "key_seed": 30303},
-        {"lr": float(args.lr), "noise_floor": 20e-9, "key_seed": 40404},
-        {"lr": float(args.lr), "noise_floor": 20e-9, "key_seed": 50505},
+        {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 10101},
+        {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 20202},
+        {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 30303},
+        {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 40404},
+        {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 50505},
     ]
+    # params = [
+    #     {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 11111},
+    #     {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 22222},
+    #     {"lr": float(args.lr), "noise_floor": 5e-9, "key_seed": 33333},
+    #     {"lr": float(args.lr)/jnp.sqrt(2.0), "noise_floor": 5e-9, "key_seed": 11111},
+    #     {"lr": float(args.lr)/jnp.sqrt(2.0), "noise_floor": 5e-9, "key_seed": 22222},
+    #     {"lr": float(args.lr)/jnp.sqrt(2.0), "noise_floor": 5e-9, "key_seed": 33333},
+    # ]
 
     def save_fn(t, x: SystemState, args):
         total_charge = jnp.abs(x.agent_state.network_state.charge_in) + jnp.abs(
@@ -219,7 +216,9 @@ def main():
             key=jr.PRNGKey(p["key_seed"]),
             **env_kwargs,
         )
-        cfg.additional_args["subtract_mean_perturbation"] = jnp.asarray(True)
+        cfg.additional_args["subtract_mean_perturbation"] = jnp.asarray(
+            args.centering == "neuron"
+        )
         cfg.lr = jnp.asarray(p["lr"])
         cfg.noise_floor = jnp.asarray(p["noise_floor"])
         cfg.base_network_kwargs["tau_spike_filter"] = jnp.asarray(100e-3)

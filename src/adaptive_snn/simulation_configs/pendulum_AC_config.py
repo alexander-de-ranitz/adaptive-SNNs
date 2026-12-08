@@ -42,7 +42,7 @@ def create_pendulum_AC_config(
 
     def input_spike_fn(t, x: SystemState, args):
         step_idx = jnp.asarray(jnp.rint((t) / dt), dtype=jnp.int64)
-        current_key = jr.fold_in(spike_key, step_idx)
+        current_key = jr.fold_in(args["spike_key"], step_idx)
 
         env_state = x.environment_state
 
@@ -112,6 +112,7 @@ def create_pendulum_AC_config(
         actor_warmup_time=300,
         critic_warmup_time=10,
         key=key,
+        additional_args={"spike_key": spike_key},
         save_at=save_at,
         save_file="results/pendulum.npz",
         network_output_fn=network_output_fn,

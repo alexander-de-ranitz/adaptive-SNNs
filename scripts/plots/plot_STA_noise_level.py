@@ -119,6 +119,48 @@ def plot_STA_voltage_trace():
     plt.show()
 
 
+def plot_perturbation_by_voltage():
+    save_at = SaveAt(
+        steps=True,
+        fn=lambda t, x, args: save_part_of_state(
+            x,
+            V=True,
+            perturbations=True,
+        ),
+    )
+
+    key = jr.PRNGKey(26358)
+
+    config = create_single_synapse_config(
+        key, learned_weight=1.0, noise_floor=10e-9, t1=500
+    )
+    config.save_at = save_at
+    config.save_file = "results/STA_perturbation_by_voltage.npz"
+    sol, model = run_simulation(config, save_results=True, overwrite=False)
+
+    V = sol.ys.agent_state.network_state.V[:, 0]
+    perturbations = sol.ys.agent_state.network_state.perturbations[:, 0]
+
+    # Bin the voltage values and compute the mean perturbation for each bin
+    num_bins = 100
+    bins = jnp.linspace(jnp.min(V), jnp.max(V), num_bins)
+    bin_indices = jnp.digitize(V, bins) - 1  # Get bin indices for each voltage value
+    mean_perturbations = jnp.array(
+        [
+            jnp.mean(perturbations[bin_indices == i])
+            if jnp.any(bin_indices == i)
+            else 0
+            for i in range(num_bins)
+        ]
+    )
+
+    plt.plot(bins, mean_perturbations, c="k", linewidth=1)
+    plt.xlabel("Voltage (V)")
+    plt.ylabel("Perturbation")
+    plt.show()
+
+
 if __name__ == "__main__":
-    plot_noise_level_STA()
+    # plot_noise_level_STA()
     # plot_STA_voltage_trace()
+    plot_perturbation_by_voltage()

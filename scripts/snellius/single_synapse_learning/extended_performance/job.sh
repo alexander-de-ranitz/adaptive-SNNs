@@ -14,6 +14,5 @@ REPO_DIR="${REPO_DIR:-$HOME/adaptive_SNNs}"
 export JOB_NAME="single_synapse_learning_extended_performance"
 export LAUNCH_SCRIPT="scripts/snellius/single_synapse_learning/extended_performance/launch.py"
 export JAX_PLATFORM="cpu"
-export COPY_ON_EXIT="1"  # Copy results back even if the job is killed (e.g. OOM)
 
 source "$REPO_DIR/scripts/snellius/_templates/job_template.sh"

@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from matplotlib import pyplot as plt
-from matplotlib.colors import LinearSegmentedColormap, LogNorm, to_rgba
+from matplotlib.colors import LinearSegmentedColormap, LogNorm
 from matplotlib.patches import Patch
 from matplotlib.ticker import LogFormatterMathtext, LogLocator
 from matplotlib.transforms import ScaledTranslation
@@ -15,24 +15,21 @@ DATA_DIR = Path("results/single_synapse_learning_20261108_163645/results")
 OUTPUT_PATH = Path("figures/delta_v_tuning_new")
 
 # Style of the ungated rule (a constant gate) in panel C
-NO_GATING_STYLE = dict(color="black", linestyles="dashed")
+NO_GATING_STYLE = dict(color="grey", linestyles="dashed")
 
-# Bars per rule in panels A and B, in this order: centering per neuron (filled), per synapse (dotted), none (hatched)
-CENTERINGS = ["neuron", "synapse", "none"]
+# Bars per rule in panels A and B, in this order: none (hatched), centering per neuron (filled)
+CENTERINGS = ["none", "neuron"]
 CENTERING_LABELS = {
-    "neuron": "Centered (neuron)",
-    "synapse": "Centered (synapse)",
+    "neuron": "Centered",
     "none": "Uncentered",
 }
-BAR_WIDTH = 0.27
+BAR_WIDTH = 0.4
 
 
 def centering_style(centering: str, color) -> dict:
     """Bar style that distinguishes the centering variants of a rule of the given color."""
     if centering == "neuron":
         return dict(facecolor=color, edgecolor=color, hatch=None)
-    if centering == "synapse":
-        return dict(facecolor=to_rgba(color, 0.35), edgecolor=color, hatch="....")
     return dict(facecolor="white", edgecolor=color, hatch="////")
 
 
@@ -99,19 +96,16 @@ def build_dataframe() -> pd.DataFrame:
         for trace, label in enumerate(data["trace_labels"]):
             label = str(label)
             if label.endswith("_syncentered"):
-                centering = "synapse"
-            elif label.endswith("_centered"):
-                centering = "neuron"
-            else:
-                centering = "none"
-            base = label.removesuffix("_syncentered").removesuffix("_centered")
+                continue  # Per-synapse centering is not shown
+            centering = "neuron" if label.endswith("_centered") else "none"
+            base = label.removesuffix("_centered")
             is_gated = base.startswith("gated_")
             rows.append(
                 {
                     "filename": name,
                     "method": "gated" if is_gated else base,
                     "dv": float(base.removeprefix("gated_")) if is_gated else np.nan,
-                    "centering": centering,  # "none", "neuron" or "synapse"
+                    "centering": centering,  # "none" or "neuron"
                     "N": n_trials,
                     "SNR": snr[trace],
                     "drift": drift[trace],
@@ -141,11 +135,15 @@ def plot_figure(df: pd.DataFrame, save_path: Path = OUTPUT_PATH, show: bool = Tr
             )
         )
 
-    fig = plt.figure(figsize=(8.0, 4.5))
+    fig = plt.figure(figsize=(6, 3.5))
     gs = fig.add_gridspec(2, 2)
     ax1 = fig.add_subplot(gs[0, 0])
     ax2 = fig.add_subplot(gs[0, 1])
-    ax3 = fig.add_subplot(gs[1, :])
+    # The colorbar of panel C gets its own column in a nested grid, such that its margin (ticks and label) is not
+    # reserved in the top row as well, which then spans the full figure width
+    gs_bottom = gs[1, :].subgridspec(1, 2, width_ratios=[1, 0.025])
+    ax3 = fig.add_subplot(gs_bottom[0, 0])
+    cax = fig.add_subplot(gs_bottom[0, 1])
 
     gated = summary[summary["method"] == "gated"].sort_values("dv")
     dvs = np.unique(gated["dv"].to_numpy(dtype=float))
@@ -158,11 +156,12 @@ def plot_figure(df: pd.DataFrame, save_path: Path = OUTPUT_PATH, show: bool = Tr
 
     # Panel A: SNR of every rule with per-neuron centering (the SNR hardly depends on the centering variant).
     # Panel B: drift due to the mean RPE, for every rule with each centering variant.
-    groups = [(gated[gated["dv"] == dv], dv_cmap(dv_norm(dv))) for dv in dvs] + [
-        (summary[summary["method"] == "spike"], "tab:red"),
-        (summary[summary["method"] == "ungated"], "black"),
-    ]
-    tick_labels = dv_labels + ["Spike", "None"]
+    groups = (
+        [(summary[summary["method"] == "spike"], "black")]
+        + [(gated[gated["dv"] == dv], dv_cmap(dv_norm(dv))) for dv in dvs]
+        + [(summary[summary["method"] == "ungated"], "grey")]
+    )
+    tick_labels = ["Spike"] + dv_labels + ["None"]
     plot_grouped_bars(ax1, groups, "SNR", tick_labels, centerings=["neuron"], width=0.7)
     plot_grouped_bars(ax2, groups, "drift", tick_labels)
     ax2.axhline(0.0, color="grey", linewidth=0.8)
@@ -180,8 +179,8 @@ def plot_figure(df: pd.DataFrame, save_path: Path = OUTPUT_PATH, show: bool = Tr
             color=dv_cmap(dv_norm(dv)),
             linewidth=2.5,
         )
-    ax3.hlines(1.0, xmin=-75, xmax=-50, **NO_GATING_STYLE)
-    ax3.set_xlim(-75, -50)
+    ax3.hlines(1.0, xmin=-60, xmax=-50, **NO_GATING_STYLE)
+    ax3.set_xlim(-60, -50)
     ymin, ymax = ax2.get_ylim()
     ax2.set_ylim(
         ymin, ymax + 0.5 * (ymax - ymin)
@@ -194,20 +193,27 @@ def plot_figure(df: pd.DataFrame, save_path: Path = OUTPUT_PATH, show: bool = Tr
             for centering in CENTERINGS
         ],
         loc="upper right",
+        fontsize=6,
+        handlelength=1.2,
+        handleheight=0.6,
+        labelspacing=0.2,
+        borderpad=0.3,
+        handletextpad=0.4,
     )
 
     sm = plt.cm.ScalarMappable(norm=dv_norm, cmap=dv_cmap)
     sm.set_array([])
-    colorbar = plt.colorbar(sm, ax=ax3, label=r"$\Delta V$", pad=0.01)
+    colorbar = fig.colorbar(sm, cax=cax, label=r"$\Delta V$")
     colorbar.locator = LogLocator(base=2)
     colorbar.formatter = LogFormatterMathtext(base=2)
     colorbar.update_ticks()
-    ax1.set_ylabel(rf"SNR, $N={df['N'].iloc[0]}$ $\uparrow$")
-    ax2.set_ylabel(r"Drift due to mean RPE (rel.)")
-    ax1.set_xlabel(r"Gating ($\Delta V$)")
-    ax2.set_xlabel(r"Gating ($\Delta V$)")
-    ax3.set_xlabel("Membrane Voltage (mV)")
-    ax3.set_ylabel("Gating Function Value")
+    ax1.set_ylabel(r"SNR")
+    ax2.set_ylabel(r"Drift (rel.)")
+    ax1.set_xlabel("Gating function")
+    ax2.set_xlabel("Gating function")
+    ax3.set_xlabel("Membrane voltage (mV)")
+    ax3.set_ylabel(r"Gating $f_i(V_i)$")
+    ax3.set_ylim(-0.05, 1.1)
 
     for ax, label in zip(
         [ax1, ax2, ax3], [r"\textbf{A}", r"\textbf{B}", r"\textbf{C}"]
@@ -222,6 +228,20 @@ def plot_figure(df: pd.DataFrame, save_path: Path = OUTPUT_PATH, show: bool = Tr
             va="top",
             ha="right",
         )
+
+    # Panel C sits in a nested grid, so constrained layout no longer aligns its left spine with that of panel A, and the
+    # padding of the nested grid makes panel C shorter than the top row. Run the layout once, freeze it, then align the
+    # left spines by hand and split the height evenly over both rows, keeping the gap between the rows unchanged.
+    fig.canvas.draw()
+    fig.set_layout_engine("none")
+    pos1, pos2, pos3, posc = (ax.get_position() for ax in (ax1, ax2, ax3, cax))
+    x0 = max(pos1.x0, pos3.x0)
+    height = (pos1.y1 - pos3.y0 - (pos1.y0 - pos3.y1)) / 2
+    top_y0 = pos1.y1 - height
+    ax1.set_position([x0, top_y0, pos1.x1 - x0, height])
+    ax2.set_position([pos2.x0, top_y0, pos2.width, height])
+    ax3.set_position([x0, pos3.y0, pos3.x1 - x0, height])
+    cax.set_position([posc.x0, pos3.y0, posc.width, height])
 
     if save_path is not None:
         save_path.parent.mkdir(parents=True, exist_ok=True)
