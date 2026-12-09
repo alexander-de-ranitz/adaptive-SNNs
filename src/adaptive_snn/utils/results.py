@@ -1,11 +1,16 @@
 import dataclasses
+import json
+from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import jax
 import numpy as np
 from jaxtyping import PyTree
 
 from adaptive_snn.utils.config import SimulationConfig
+from adaptive_snn.utils.metadata import info_file
 
 FIELDS = "_fields"
 RESERVED = {FIELDS, "ts", "final_state", "final_state_tree_def"}
@@ -137,16 +142,68 @@ def save_results(
         )
 
 
-def load_result(path) -> dict[str, np.ndarray]:
-    """The record (by name, see save_result) and the save times ("ts") of a result file."""
+def load_result(path, fields: Iterable[str] | None = None) -> dict[str, np.ndarray]:
+    """The record (by name, see save_result) and the save times ("ts") of a result file; only the given fields of the
+    record, if specified."""
     with np.load(Path(path)) as data:
         if FIELDS not in data.files:
             raise ValueError(
                 f"{path} is not a result file (no '{FIELDS}' entry); it might be in the old pickled format."
             )
-        out = {str(name): data[name] for name in data[FIELDS]}
+        names = [str(name) for name in data[FIELDS]] if fields is None else fields
+        out = {name: data[name] for name in names}
         out["ts"] = data["ts"]
         return out
+
+
+@dataclass
+class Run:
+    """A simulation saved in one or more result files (chunks), with the params and settings of its info files."""
+
+    params: dict[str, Any]
+    settings: dict[str, Any] | None
+    files: list[Path]  # In time order
+
+    def load(self, fields: Iterable[str] | None = None) -> dict[str, np.ndarray]:
+        """The record (see load_result) of all chunks, concatenated in time. A chunk that starts with the final save of
+        the previous chunk (e.g. with SaveAt(ts=linspace(t0, t1, n))) has that duplicate dropped."""
+        chunks = [load_result(file, fields) for file in self.files]
+        kept = [chunks[0]["ts"] > -np.inf]
+        for previous, chunk in zip(chunks[:-1], chunks[1:]):
+            kept.append(chunk["ts"] > previous["ts"][-1])
+        return {
+            name: np.concatenate(
+                [chunk[name][keep] for chunk, keep in zip(chunks, kept)]
+            )
+            for name in chunks[0]
+        }
+
+
+def find_runs(directory) -> list[Run]:
+    """The runs of the result files in directory, by their info files (see SimulationConfig.print_to_file): result files
+    with the same params and settings are the chunks of one run, ordered by the start time (t0) of their config.
+
+    Only the info files are read, such that runs can be selected by their params before their records are loaded.
+    """
+    chunks = {}
+    for file in sorted(Path(directory).glob("*.npz")):
+        info = json.loads(info_file(file).read_text())
+        key = json.dumps([info["params"], info["settings"]], sort_keys=True)
+        chunks.setdefault(key, []).append((info["config"]["t0"], file, info))
+    runs = []
+    for run_chunks in chunks.values():
+        run_chunks.sort(key=lambda chunk: chunk[0])
+        t0s = [t0 for t0, _, _ in run_chunks]
+        if len(set(t0s)) < len(t0s):
+            raise ValueError(
+                f"Result files with the same params and start time in {directory}: "
+                f"{[file.name for _, file, _ in run_chunks]}"
+            )
+        info = run_chunks[0][2]
+        runs.append(
+            Run(info["params"], info["settings"], [file for _, file, _ in run_chunks])
+        )
+    return runs
 
 
 def load_final_state(path) -> PyTree | None:

@@ -13,13 +13,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # To import the experiment
 
-import equinox as eqx
 from diffrax import SaveAt
-from jax import numpy as jnp
-from jaxtyping import Array
 
-from adaptive_snn.models.agent_env_system import SystemState
-from adaptive_snn.simulation_configs.pendulum import build_pendulum_config
+from adaptive_snn.simulation_configs.pendulum import (
+    build_pendulum_config,
+    trace_save_fn,
+)
 from adaptive_snn.utils.results import load_final_state, save_results
 from adaptive_snn.utils.runner import run_simulation
 from scripts.snellius.run_pre_trained_network.experiment import (
@@ -27,22 +26,6 @@ from scripts.snellius.run_pre_trained_network.experiment import (
     PRE_TRAINED_STATE,
     SETTINGS,
 )
-
-
-class PendulumRecord(eqx.Module):
-    pendulum_state: Array  # (angle, angular velocity, time in episode)
-    spikes: Array
-    control_signal: Array
-    critic_value: Array
-
-
-def save_fn(t, x: SystemState, args):
-    return PendulumRecord(
-        pendulum_state=x.environment_state,
-        spikes=x.agent_state.network_state.S.astype(jnp.bool_),
-        control_signal=x.agent_output,
-        critic_value=x.agent_state.reward_predictor_state.value,
-    )
 
 
 def main():
@@ -58,7 +41,7 @@ def main():
         PARAMS, t0=SETTINGS.t_start, t1=SETTINGS.t_start + SETTINGS.duration
     )
     cfg.settings = SETTINGS
-    cfg.save_at = SaveAt(t0=True, steps=True, fn=save_fn)
+    cfg.save_at = SaveAt(t0=True, steps=True, fn=trace_save_fn)
     cfg.save_file = str(
         Path(args.output_dir) / "results" / Path(PRE_TRAINED_STATE).stem
     )

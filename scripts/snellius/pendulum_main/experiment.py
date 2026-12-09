@@ -23,9 +23,10 @@ SETTINGS = Settings(
     saves_per_second=5.0,
 )
 
-# Learning rates per delta_V exponent, from the stability tests with noise_floor 20e-9
-lr_map = {
-    None: 707,  # 1414 unstable, 1000 stable
+# Learning rates of the ungated rule and, per delta_V exponent, of the gated rule, from the stability tests with
+# noise_floor 20e-9
+UNGATED_LR = 707  # 1414 unstable, 1000 stable
+GATED_LRS = {
     -9: 707,  # 1414 unstable, 1000 stable
     -11: 1000,  # 2000 unstable, 1414 stable
     -13: 1000,  # 2000 unstable,1414 stable
@@ -40,26 +41,29 @@ lr_map = {
 #     jnp.inf: 125,  # 250 unstable, 176 stable
 # }
 
-LR_SCALE = 0.5  # Multiplies the learning rates in lr_map
 
 BASE = PendulumParams()
 
 
-def variant(delta_V_exponent: float | None) -> PendulumParams:
+UNGATED = replace(
+    BASE,
+    network="EligibilityLIFNetwork",
+    delta_V_exponent=None,
+    centering=None,
+    lr=UNGATED_LR,
+)
+
+
+def gated(delta_V_exponent: float) -> PendulumParams:
     return replace(
         BASE,
         delta_V_exponent=delta_V_exponent,
-        lr=lr_map[delta_V_exponent] * LR_SCALE,
+        lr=GATED_LRS[delta_V_exponent],
     )
 
 
 def variant_name(params: PendulumParams) -> str:
-    model = (
-        "EligibilityLIFNetwork"
-        if params.delta_V_exponent is None
-        else "GatedLIFNetwork"
-    )
-    return f"{model}_delta_V_{params.delta_V_exponent}_pendulum_AC"
+    return f"{params.network}_delta_V_{params.delta_V_exponent}_pendulum_AC"
 
 
-VARIANTS = {variant_name(p): p for p in [variant(None), variant(-11)]}
+VARIANTS = {variant_name(p): p for p in [UNGATED, gated(-11)]}

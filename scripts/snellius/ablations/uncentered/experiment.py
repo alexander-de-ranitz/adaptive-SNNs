@@ -9,8 +9,8 @@ SETTINGS = main.SETTINGS
 # steepnesses. The ungated rule is not centered in pendulum_main already, so only the gated rules are run.
 VARIANTS = {
     name.replace("GatedLIFNetwork_", "GatedLIFNetwork_uncentered_"): replace(
-        params, centering="none"
+        params, centering=False
     )
     for name, params in main.VARIANTS.items()
-    if params.delta_V_exponent is not None
+    if params.network == "GatedLIFNetwork"
 }

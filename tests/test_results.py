@@ -7,6 +7,7 @@ from diffrax import SaveAt
 from test_simulation import _minimal_sim_config
 
 from adaptive_snn.utils.results import (
+    find_runs,
     load_final_state,
     load_result,
     save_part_of_state,
@@ -17,6 +18,7 @@ from adaptive_snn.utils.runner import (
     restore_state,
     run_batched_simulation,
     run_simulation,
+    simulate_in_chunks,
 )
 
 
@@ -107,3 +109,41 @@ def test_load_rejects_other_files(tmp_path):
     np.savez(tmp_path / "other.npz", ys=np.zeros(3))
     with pytest.raises(ValueError, match="not a result file"):
         load_result(tmp_path / "other.npz")
+
+
+def _save_chunked_run(tmp_path, name, seed, chunk_times):
+    """Simulate a config in chunks, saving every chunk (with its params) as the pendulum runs do."""
+    cfg = _config(tmp_path, name)
+    cfg.key = seed
+    cfg.params = {"seed": seed}
+    save_at = lambda t0, t1: SaveAt(ts=jnp.linspace(t0, t1, 3), fn=_mean_V)
+    for chunk, sol in simulate_in_chunks(cfg, chunk_times, save_at):
+        cfg.save_file = str(tmp_path / f"{name}_chunk_{chunk}")
+        save_results(cfg, sol, final_state=True)
+
+
+def test_find_runs_groups_chunks_by_params(tmp_path):
+    dt = _minimal_sim_config().dt
+    chunk_times = [0.0, 4 * dt, 8 * dt, 12 * dt]
+    for seed in (1, 2):
+        _save_chunked_run(tmp_path, f"run_{seed}", seed, chunk_times)
+
+    runs = sorted(find_runs(tmp_path), key=lambda run: run.params["seed"])
+    assert [run.params for run in runs] == [{"seed": 1}, {"seed": 2}]
+    for seed, run in zip((1, 2), runs):
+        assert [file.name for file in run.files] == [
+            f"run_{seed}_chunk_{k}.npz" for k in range(3)
+        ]
+        record = run.load()
+        # Every chunk saves t0, the middle and t1; the repeated t0 of later chunks is dropped
+        np.testing.assert_allclose(record["ts"], np.arange(7) * 2 * dt)
+        assert record["mean_V"].shape == (7,)
+        assert set(run.load(["mean_V"])) == {"mean_V", "ts"}
+
+
+def test_find_runs_rejects_runs_with_the_same_params(tmp_path):
+    dt = _minimal_sim_config().dt
+    _save_chunked_run(tmp_path, "a", 1, [0.0, 4 * dt])
+    _save_chunked_run(tmp_path, "b", 1, [0.0, 4 * dt])
+    with pytest.raises(ValueError, match="same params and start time"):
+        find_runs(tmp_path)

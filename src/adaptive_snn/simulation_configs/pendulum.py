@@ -1,10 +1,12 @@
 from dataclasses import dataclass, replace
 
+import equinox as eqx
 import jax
 
 jax.config.update("jax_enable_x64", True)
 import jax.random as jr
 from jax import numpy as jnp
+from jaxtyping import Array
 
 from adaptive_snn.models import SystemState
 from adaptive_snn.models.environments import PendulumEnvironment
@@ -42,12 +44,14 @@ class PendulumParams:
     # Exploration noise and learning rule
     noise: bool = True
     noise_floor: float = 5e-9
-    # Gating steepness delta_V = 2^delta_V_exponent; inf gives the spike-gated rule and None the ungated rule
-    # (EligibilityLIFNetwork)
+    # Learning rule: the gated rule ("GatedLIFNetwork") or the ungated rule ("EligibilityLIFNetwork")
+    network: str = "GatedLIFNetwork"
+    # Gating steepness delta_V = 2^delta_V_exponent of the gated rule; inf gives the spike-gated rule. None for the
+    # ungated rule
     delta_V_exponent: float | None = -11
-    # Centering of the gated eligibility: "neuron" subtracts the running mean of each neuron's gated perturbation,
-    # "none" does not. The ungated rule is not affected.
-    centering: str = "neuron"
+    # Centering of the gated eligibility: subtract the running mean of each neuron's gated perturbation. None for the
+    # ungated rule
+    centering: bool | None = True
     lr: float = 0.0
     actor_warmup_time: float = 300.0
 
@@ -80,9 +84,21 @@ class PendulumParams:
     env_warmup_time: float = 0.25
 
     def __post_init__(self):
-        if self.centering not in ("neuron", "none"):
+        if self.network == "GatedLIFNetwork":
+            if self.delta_V_exponent is None:
+                raise ValueError("The gated rule needs a delta_V_exponent")
+            if not isinstance(self.centering, bool):
+                raise ValueError(
+                    f"centering must be True or False, got {self.centering!r}"
+                )
+        elif self.network == "EligibilityLIFNetwork":
+            if self.delta_V_exponent is not None or self.centering is not None:
+                raise ValueError(
+                    "delta_V_exponent and centering only apply to the gated rule: set them to None for the ungated rule"
+                )
+        else:
             raise ValueError(
-                f'centering must be "neuron" or "none", got {self.centering!r}'
+                f'network must be "GatedLIFNetwork" or "EligibilityLIFNetwork", got {self.network!r}'
             )
 
     @property
@@ -187,7 +203,7 @@ def build_pendulum_config(
             )
         )
 
-    if p.delta_V_exponent is None:
+    if p.network == "EligibilityLIFNetwork":
         network_cls, delta_V = EligibilityLIFNetwork, None
     elif p.delta_V_exponent == jnp.inf:
         network_cls, delta_V = GatedLIFNetwork, jnp.asarray(jnp.inf)
@@ -225,7 +241,7 @@ def build_pendulum_config(
         key=key,
         additional_args={
             "spike_key": spike_key,
-            "subtract_mean_perturbation": jnp.asarray(p.centering == "neuron"),
+            "subtract_mean_perturbation": jnp.asarray(bool(p.centering)),
             "balance_rate": jnp.asarray(p.final_balance_rate),
         },
         network_output_fn=network_output_fn,
@@ -260,4 +276,147 @@ def build_pendulum_config(
                 ]
             )
         ),
+    )
+
+
+class PendulumTrainingRecord(eqx.Module):
+    """Summary of the network and task state, saved during training (see make_training_save_fn)."""
+
+    mean_V: Array
+    mean_RPE: Array
+    var_RPE: Array
+    mean_reward: Array
+    mean_balance: Array
+    var_balance: Array
+    agent_output: Array
+    mean_filtered_spikes_L: Array
+    mean_filtered_spikes_R: Array
+    mean_filtered_spikes_H: Array
+    var_filtered_spikes_L: Array
+    var_filtered_spikes_R: Array
+    var_filtered_spikes_H: Array
+    mean_W_actor_input: Array
+    mean_W_actor_recurrent: Array
+    var_W_actor_input: Array
+    var_W_actor_recurrent: Array
+    mean_W_critic: Array
+    var_W_critic: Array
+    W_input_L_minus_R_map: (
+        Array  # (grid) mean input weight of left minus right output population
+    )
+    W_input_H_map: Array  # (grid) mean input weight of the hidden population
+    episode_count: Array
+    episode_length_sum: Array
+    mean_eligibility_input: (
+        Array  # Mean eligibility of the input synapses; non-zero values cause drift
+    )
+
+
+def make_training_save_fn(params: PendulumParams):
+    """SaveAt fn that saves a PendulumTrainingRecord."""
+    N_neurons = params.N_neurons
+    encoding_grid_shape = params.encoding_grid_shape
+
+    def save_fn(t, x: SystemState, args):
+        total_charge = jnp.abs(x.agent_state.network_state.charge_in) + jnp.abs(
+            x.agent_state.network_state.charge_out
+        )
+        balance = jnp.where(
+            (x.agent_state.network_state.charge_in != 0.0)
+            & (x.agent_state.network_state.charge_out != 0.0),
+            (
+                x.agent_state.network_state.charge_in
+                + x.agent_state.network_state.charge_out
+            )
+            / total_charge,
+            jnp.nan,
+        )
+        mean_balance = jnp.nanmean(balance)
+        var_balance = jnp.nanvar(balance)
+        W_input = x.agent_state.network_state.W[:, N_neurons:]
+
+        # Compute the mean weight for each input neuron to the left, right, and hidden populations
+        # This gives a rough idea of the state -> output mapping per population that is learned by the network
+        pop_map = lambda rows: jnp.nanmean(W_input[rows], axis=0).reshape(
+            encoding_grid_shape
+        )
+        W_input_L_minus_R_map = pop_map(slice(0, N_neurons // 10)) - pop_map(
+            slice(N_neurons // 10, N_neurons // 5)
+        )
+        W_input_H_map = pop_map(slice(N_neurons // 5, N_neurons))
+
+        return PendulumTrainingRecord(
+            mean_RPE=x.agent_state.mean_RPE,
+            var_RPE=x.agent_state.var_RPE,
+            mean_reward=x.analytics.mean_reward,
+            mean_balance=mean_balance,
+            var_balance=var_balance,
+            agent_output=x.agent_output,
+            mean_V=jnp.mean(x.agent_state.network_state.V),
+            mean_filtered_spikes_L=jnp.mean(
+                x.agent_state.network_state.filtered_spike_trains[
+                    0 : int(N_neurons / 10)
+                ]
+            ),
+            mean_filtered_spikes_R=jnp.mean(
+                x.agent_state.network_state.filtered_spike_trains[
+                    int(N_neurons / 10) : int(N_neurons / 5)
+                ]
+            ),
+            mean_filtered_spikes_H=jnp.mean(
+                x.agent_state.network_state.filtered_spike_trains[int(N_neurons / 5) :]
+            ),
+            var_filtered_spikes_L=jnp.var(
+                x.agent_state.network_state.filtered_spike_trains[
+                    0 : int(N_neurons / 10)
+                ]
+            ),
+            var_filtered_spikes_R=jnp.var(
+                x.agent_state.network_state.filtered_spike_trains[
+                    int(N_neurons / 10) : int(N_neurons / 5)
+                ]
+            ),
+            var_filtered_spikes_H=jnp.var(
+                x.agent_state.network_state.filtered_spike_trains[int(N_neurons / 5) :]
+            ),
+            mean_W_actor_input=jnp.nanmean(
+                x.agent_state.network_state.W[:, N_neurons:]
+            ),
+            mean_W_actor_recurrent=jnp.nanmean(
+                x.agent_state.network_state.W[:, :N_neurons]
+            ),
+            var_W_actor_input=jnp.nanvar(x.agent_state.network_state.W[:, N_neurons:]),
+            var_W_actor_recurrent=jnp.nanvar(
+                x.agent_state.network_state.W[:, :N_neurons]
+            ),
+            mean_W_critic=jnp.nanmean(x.agent_state.reward_predictor_state.weights),
+            var_W_critic=jnp.nanvar(x.agent_state.reward_predictor_state.weights),
+            W_input_L_minus_R_map=W_input_L_minus_R_map,
+            W_input_H_map=W_input_H_map,
+            episode_count=x.analytics.episode_count,
+            episode_length_sum=x.analytics.episode_length_sum,
+            mean_eligibility_input=jnp.mean(
+                x.agent_state.network_state.features.eligibility[:, N_neurons:]
+            ),
+        )
+
+    return save_fn
+
+
+class PendulumTraceRecord(eqx.Module):
+    """The behaviour of the network at every step (see trace_save_fn)."""
+
+    pendulum_state: Array  # (angle, angular velocity, time in episode)
+    spikes: Array
+    control_signal: Array
+    critic_value: Array
+
+
+def trace_save_fn(t, x: SystemState, args):
+    """SaveAt fn that saves a PendulumTraceRecord."""
+    return PendulumTraceRecord(
+        pendulum_state=x.environment_state,
+        spikes=x.agent_state.network_state.S.astype(jnp.bool_),
+        control_signal=x.agent_output,
+        critic_value=x.agent_state.reward_predictor_state.value,
     )

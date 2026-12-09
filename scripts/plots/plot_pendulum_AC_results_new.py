@@ -1,61 +1,15 @@
 import argparse
-import glob
-import json
-import re
+import math
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 
-from adaptive_snn.utils.results import load_result
+from adaptive_snn.utils.results import find_runs
 
-PARAM_PATTERNS = {
-    "lr": r"_lr_([0-9.e+-]+)_",
-    "balance_rate": r"_balance_rate_([0-9.e+-]+)_",
-    "gradient_clip": r"_gradient_clip_([0-9.e+-]+|inf)_",
-    "tau_charge": r"_tau_charge_([0-9.e+-]+)_",
-    "noise_floor": r"_noise_floor_([0-9.e+-]+)_",
-    "subtract_mean_perturbation": r"_subtract_mean_perturbation_(True|False)_",
-    "tau_spike_filter": r"_tau_spike_filter_([0-9.e+-]+)_",
-    "init_angle_deg": r"_init_angle_deg_([0-9.e+-]+)_",
-    "delta_V": r"_delta_V_([0-9.e+-]+|inf)_",
-    "key_seed": r"_key_seed_(\d+)_",
-}
+# Params that label the runs of a group, if they differ between its runs
+LABEL_KEYS = ("lr", "noise_floor", "seed")
 COLORS = ["#000000", "#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9"]
-
-
-def parse_params(path):
-    # match on the file name only: the results folder name can contain e.g. "_lr_<date>_"
-    name = Path(path).name
-    params = {}
-    for key, pattern in PARAM_PATTERNS.items():
-        if m := re.search(pattern, name):
-            v = m.group(1)
-            params[key] = v == "True" if v in ("True", "False") else float(v)
-    return params
-
-
-def parse_info(path):
-    """Read scalar settings from the _info.json (or, for older results, _info.txt) written next to the npz."""
-    info = {}
-    json_path = Path(re.sub(r"\.npz$", "_info.json", path))
-    if json_path.exists():
-        config = json.loads(json_path.read_text())["config"]
-        info["actor_warmup_time"] = float(config["actor_warmup_time"])
-        if "max_episode_time" in config["environment_kwargs"]:
-            info["max_episode_time"] = float(
-                config["environment_kwargs"]["max_episode_time"]
-            )
-        return info
-    info_path = re.sub(r"\.npz$", "_info.txt", path)
-    try:
-        text = Path(info_path).read_text()
-    except FileNotFoundError:
-        return info
-    for key in ("actor_warmup_time", "max_episode_time"):
-        if m := re.search(rf"'?{key}'?: ([0-9.]+)", text):
-            info[key] = float(m.group(1))
-    return info
 
 
 def format_value(key, v):
@@ -67,14 +21,14 @@ def format_value(key, v):
         return "centred" if v else "uncentred"
     if key == "init_angle_deg":
         return f"init ±{v:g}°"
-    if key == "delta_V":
+    if key == "delta_V_exponent":
         if np.isinf(v):
             return "spike-gated"
         # the sweep encodes delta_V as the base-2 exponent directly (delta_V = 2**v)
         return f"$\\Delta V=2^{{{v:.0f}}}$"
     if key == "lr":
         return f"lr {v:g}"
-    if key == "key_seed":
+    if key == "seed":
         return f"seed {v:g}"
     return f"{key} {v:g}"
 
@@ -82,7 +36,7 @@ def format_value(key, v):
 def make_labels(runs):
     keys = [
         k
-        for k in PARAM_PATTERNS
+        for k in LABEL_KEYS
         if len({str(r["params"].get(k)) for r in runs.values()}) > 1
     ]
     for cfg, r in runs.items():
@@ -91,57 +45,45 @@ def make_labels(runs):
     return keys
 
 
+def network_name(params):
+    """Name of the network (learning rule) of a run, which groups the runs of a results folder."""
+    if params["network"] == "EligibilityLIFNetwork":
+        return params["network"]
+    uncentered = "" if params["centering"] else "_uncentered"
+    exponent = params["delta_V_exponent"]
+    return f"{params['network']}{uncentered}_delta_V_{'inf' if math.isinf(exponent) else int(exponent)}"
+
+
 def find_groups(results_dir):
-    """Split the npz files in results_dir into (network, delta_V, seed, ...) groups.
-
-    A single directory can hold several sweeps run side by side (e.g. one per network /
-    delta_V combination), each internally indexed by cfg_0, cfg_1, ... A "group" is
-    everything sharing the filename prefix that comes before "_cfg_<n>_".
-    """
+    """The runs in results_dir, grouped by network (see network_name)."""
     groups = {}
-    for path in sorted(glob.glob(str(Path(results_dir) / "*.npz"))):
-        prefix = re.split(r"_cfg_\d+_", Path(path).name, maxsplit=1)[0]
-        groups.setdefault(prefix, []).append(path)
-    return groups
+    for run in find_runs(results_dir):
+        groups.setdefault(network_name(run.params), []).append(run)
+    return dict(sorted(groups.items()))
 
 
-def group_title(prefix, path):
-    m = re.search(r"([A-Za-z]+Network)", prefix)
-    network = m.group(1) if m else prefix
-    params = parse_params(path)
-    if "delta_V" in params:
-        return f"{network}, {format_value('delta_V', params['delta_V'])}"
-    return network
+def group_title(params):
+    if params["network"] == "EligibilityLIFNetwork":
+        return params["network"]
+    network = params["network"] + ("" if params["centering"] else " (uncentered)")
+    return f"{network}, {format_value('delta_V_exponent', params['delta_V_exponent'])}"
 
 
-def load_runs(paths):
-    """Load all chunks per configuration (within one group) and concatenate in time.
-    Each chunk after the first starts with the previous chunk's final sample, so that
-    duplicate is dropped."""
-    by_cfg = {}
-    for path in sorted(paths):
-        cfg = int(m.group(1)) if (m := re.search(r"_cfg_(\d+)", path)) else 0
-        chunk = int(m.group(1)) if (m := re.search(r"_chunk_(\d+)", path)) else 0
-        by_cfg.setdefault(cfg, []).append((chunk, path))
-    runs = {}
-    for cfg, chunks in sorted(by_cfg.items()):
-        chunks.sort()
-        results = [load_result(p) for _, p in chunks]
-        run = {
-            k: np.concatenate(
-                [
-                    np.asarray(r[k]) if i == 0 else np.asarray(r[k])[1:]
-                    for i, r in enumerate(results)
-                ]
-            )
-            for k in results[0]
+def load_runs(group):
+    """Load the runs of a group, numbered by (lr, noise floor, seed)."""
+    order = sorted(group, key=lambda run: [run.params[k] for k in LABEL_KEYS])
+    runs = {
+        cfg: {
+            "run": run.load(),
+            "params": run.params,
+            "info": {
+                k: run.params[k]
+                for k in ("actor_warmup_time", "max_episode_time")
+                if k in run.params
+            },
         }
-        runs[cfg] = {
-            "run": run,
-            "params": parse_params(chunks[0][1]),
-            "info": parse_info(chunks[0][1]),
-            "path": chunks[0][1],
-        }
+        for cfg, run in enumerate(order)
+    }
     make_labels(runs)
     return runs
 
@@ -481,17 +423,17 @@ def main():
 
     groups = find_groups(args.results_dir)
     if not groups:
-        raise SystemExit(f"No .npz files found in {args.results_dir}")
+        raise SystemExit(f"No results found in {args.results_dir}")
 
     group_data = {}
-    for prefix, paths in groups.items():
-        runs = load_runs(paths)
+    for name, group in groups.items():
+        runs = load_runs(group)
         stats = {cfg: window_stats(r["run"], args.window) for cfg, r in runs.items()}
-        title = group_title(prefix, paths[0])
-        out = base_out / prefix
+        title = group_title(group[0].params)
+        out = base_out / name
         out.mkdir(parents=True, exist_ok=True)
 
-        print(f"\n=== {title} ({prefix}) ===")
+        print(f"\n=== {title} ({name}) ===")
         print_summary(stats, runs, args.final_window)
         plot_learning(stats, runs, out)
         plot_network(stats, runs, out)

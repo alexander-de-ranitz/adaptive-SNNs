@@ -5,156 +5,31 @@ jax.config.update("jax_enable_x64", True)
 import time
 from dataclasses import replace
 
-import equinox as eqx
 from diffrax import SaveAt
 from jax import numpy as jnp
-from jaxtyping import Array
 
-from adaptive_snn.models.agent_env_system import SystemState
 from adaptive_snn.simulation_configs.pendulum import (
     PendulumParams,
     build_pendulum_config,
+    make_training_save_fn,
 )
 from adaptive_snn.utils.results import save_results
 from adaptive_snn.utils.runner import simulate_in_chunks
 from scripts.snellius._templates.experiment import load_variant, run_parser
 
 
-class PendulumSavedState(eqx.Module):
-    mean_V: Array
-    mean_RPE: Array
-    var_RPE: Array
-    mean_reward: Array
-    mean_balance: Array
-    var_balance: Array
-    agent_output: Array
-    mean_filtered_spikes_L: Array
-    mean_filtered_spikes_R: Array
-    mean_filtered_spikes_H: Array
-    var_filtered_spikes_L: Array
-    var_filtered_spikes_R: Array
-    var_filtered_spikes_H: Array
-    mean_W_actor_input: Array
-    mean_W_actor_recurrent: Array
-    var_W_actor_input: Array
-    var_W_actor_recurrent: Array
-    mean_W_critic: Array
-    var_W_critic: Array
-    W_input_L_minus_R_map: (
-        Array  # (grid) mean input weight of left minus right output population
-    )
-    W_input_H_map: Array  # (grid) mean input weight of the hidden population
-    episode_count: Array
-    episode_length_sum: Array
-    mean_eligibility_input: (
-        Array  # Mean eligibility of the input synapses; non-zero values cause drift
-    )
-
-
-def make_save_fn(params: PendulumParams):
-    N_neurons = params.N_neurons
-    encoding_grid_shape = params.encoding_grid_shape
-
-    def save_fn(t, x: SystemState, args):
-        total_charge = jnp.abs(x.agent_state.network_state.charge_in) + jnp.abs(
-            x.agent_state.network_state.charge_out
-        )
-        balance = jnp.where(
-            (x.agent_state.network_state.charge_in != 0.0)
-            & (x.agent_state.network_state.charge_out != 0.0),
-            (
-                x.agent_state.network_state.charge_in
-                + x.agent_state.network_state.charge_out
-            )
-            / total_charge,
-            jnp.nan,
-        )
-        mean_balance = jnp.nanmean(balance)
-        var_balance = jnp.nanvar(balance)
-        W_input = x.agent_state.network_state.W[:, N_neurons:]
-
-        # Compute the mean weight for each input neuron to the left, right, and hidden populations
-        # This gives a rough idea of the state -> output mapping per population that is learned by the network
-        pop_map = lambda rows: jnp.nanmean(W_input[rows], axis=0).reshape(
-            encoding_grid_shape
-        )
-        W_input_L_minus_R_map = pop_map(slice(0, N_neurons // 10)) - pop_map(
-            slice(N_neurons // 10, N_neurons // 5)
-        )
-        W_input_H_map = pop_map(slice(N_neurons // 5, N_neurons))
-
-        return PendulumSavedState(
-            mean_RPE=x.agent_state.mean_RPE,
-            var_RPE=x.agent_state.var_RPE,
-            mean_reward=x.analytics.mean_reward,
-            mean_balance=mean_balance,
-            var_balance=var_balance,
-            agent_output=x.agent_output,
-            mean_V=jnp.mean(x.agent_state.network_state.V),
-            mean_filtered_spikes_L=jnp.mean(
-                x.agent_state.network_state.filtered_spike_trains[
-                    0 : int(N_neurons / 10)
-                ]
-            ),
-            mean_filtered_spikes_R=jnp.mean(
-                x.agent_state.network_state.filtered_spike_trains[
-                    int(N_neurons / 10) : int(N_neurons / 5)
-                ]
-            ),
-            mean_filtered_spikes_H=jnp.mean(
-                x.agent_state.network_state.filtered_spike_trains[int(N_neurons / 5) :]
-            ),
-            var_filtered_spikes_L=jnp.var(
-                x.agent_state.network_state.filtered_spike_trains[
-                    0 : int(N_neurons / 10)
-                ]
-            ),
-            var_filtered_spikes_R=jnp.var(
-                x.agent_state.network_state.filtered_spike_trains[
-                    int(N_neurons / 10) : int(N_neurons / 5)
-                ]
-            ),
-            var_filtered_spikes_H=jnp.var(
-                x.agent_state.network_state.filtered_spike_trains[int(N_neurons / 5) :]
-            ),
-            mean_W_actor_input=jnp.nanmean(
-                x.agent_state.network_state.W[:, N_neurons:]
-            ),
-            mean_W_actor_recurrent=jnp.nanmean(
-                x.agent_state.network_state.W[:, :N_neurons]
-            ),
-            var_W_actor_input=jnp.nanvar(x.agent_state.network_state.W[:, N_neurons:]),
-            var_W_actor_recurrent=jnp.nanvar(
-                x.agent_state.network_state.W[:, :N_neurons]
-            ),
-            mean_W_critic=jnp.nanmean(x.agent_state.reward_predictor_state.weights),
-            var_W_critic=jnp.nanvar(x.agent_state.reward_predictor_state.weights),
-            W_input_L_minus_R_map=W_input_L_minus_R_map,
-            W_input_H_map=W_input_H_map,
-            episode_count=x.analytics.episode_count,
-            episode_length_sum=x.analytics.episode_length_sum,
-            mean_eligibility_input=jnp.mean(
-                x.agent_state.network_state.features.eligibility[:, N_neurons:]
-            ),
-        )
-
-    return save_fn
-
-
 def train(params: PendulumParams, settings, output_file: str):
     """Train params for every seed in settings.seeds, in one batch. Results are saved per seed and chunk to
-    <output_file>_cfg_<i>_lr_<lr>_noise_floor_<noise_floor>_key_seed_<seed>_chunk_<chunk>.npz"""
-    save_fn = make_save_fn(params)
+    <output_file>_seed_<seed>_chunk_<chunk>.npz, with an info file that records the params (see results.find_runs)."""
+    save_fn = make_training_save_fn(params)
     configs, base_files = [], []
-    for i, seed in enumerate(settings.seeds):
-        seed_params = replace(params, seed=seed)
-        cfg = build_pendulum_config(seed_params, t1=settings.chunk_times[-1])
+    for seed in settings.seeds:
+        cfg = build_pendulum_config(
+            replace(params, seed=seed), t1=settings.chunk_times[-1]
+        )
         cfg.settings = settings
         configs.append(cfg)
-        base_files.append(
-            output_file
-            + f"_cfg_{i}_lr_{seed_params.lr}_noise_floor_{seed_params.noise_floor}_key_seed_{seed}"
-        )
+        base_files.append(f"{output_file}_seed_{seed}")
 
     def make_save_at(t0, t1):
         return SaveAt(
