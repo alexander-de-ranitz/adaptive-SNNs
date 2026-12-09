@@ -176,10 +176,18 @@ def main():
         help="Only launch the variants whose name contains one of these regular expressions (re.search), e.g. "
         "delta_V_-11_. By default, all variants are launched",
     )
+    parser.add_argument(
+        "--list",
+        action="store_true",
+        help="Only print the names of the selected variants, one per line, and exit (used by submit_gpu.sh)",
+    )
     args = parser.parse_args()
 
     experiment = importlib.import_module(args.experiment)
     variants = select_variants(experiment.VARIANTS, args.variants)
+    if args.list:
+        print("\n".join(variants))
+        return
     print(f"Launching {len(variants)} variant(s): {', '.join(variants)}", flush=True)
     output_dir = Path(args.output_dir)
     log_dir, results_dir = output_dir / "logs", output_dir / "results"

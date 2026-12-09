@@ -17,6 +17,5 @@ export JOB_NAME="pendulum_ablation_uncentered"
 export LAUNCH_SCRIPT="scripts/snellius/_templates/launch.py"
 export LAUNCH_ARGS="--experiment scripts.snellius.ablations.uncentered.experiment --gpu --num_cores 16"
 export JAX_PLATFORM="cuda"
-export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
 
 source "$REPO_DIR/scripts/snellius/_templates/job_template.sh"
