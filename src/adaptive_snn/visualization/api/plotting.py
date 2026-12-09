@@ -295,30 +295,31 @@ def plot_frequency_analysis(
 
 
 def plot_noise_STA(
-    sols,
-    model,
+    spikes: Array | list[Array],
+    perturbations: Array | list[Array],
     neurons_to_plot: Array | None = None,
     noise_levels: float | list | None = None,
     save_path: str | None = None,
 ):
-    """Plot the spike-triggered average (STA) of the noise process
+    """Plot the spike-triggered average (STA) of the noise process, for one or a list of simulations.
 
-    Providing the noise_level allows overlaying the analytical noise distribution for comparison.
+    spikes and perturbations have shape (time, neuron). Providing the noise_level allows overlaying the analytical
+    noise distribution for comparison.
     """
-    if not isinstance(sols, list):
-        sols = [sols]
-        noise_levels = [noise_levels]
+    if not isinstance(spikes, list):
+        spikes, perturbations, noise_levels = [spikes], [perturbations], [noise_levels]
 
-    fig, axs = plt.subplots(1, len(sols), figsize=(3.5, 2))
+    fig, axs = plt.subplots(1, len(spikes), figsize=(3.5, 2))
 
-    if neurons_to_plot is None:
-        neurons_to_plot = jnp.arange(get_LIF_model(model).N_neurons)
-
-    for i, sol in enumerate(sols):
-        ax = axs[i] if len(sols) > 1 else axs
+    for i, (S, perturbation) in enumerate(zip(spikes, perturbations)):
+        ax = axs[i] if len(spikes) > 1 else axs
 
         _plot_noise_distribution_STA(
-            ax, sol, model, neurons_to_plot=neurons_to_plot, noise_std=noise_levels[i]
+            ax,
+            S,
+            perturbation,
+            neurons_to_plot=neurons_to_plot,
+            noise_std=noise_levels[i],
         )
 
         ax.label_outer()

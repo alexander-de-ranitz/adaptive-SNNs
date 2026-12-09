@@ -20,7 +20,8 @@ from jaxtyping import Array
 
 from adaptive_snn.models.agent_env_system import SystemState
 from adaptive_snn.simulation_configs.pendulum import build_pendulum_config
-from adaptive_snn.utils.runner import load_final_state, run_simulation
+from adaptive_snn.utils.results import load_final_state, save_results
+from adaptive_snn.utils.runner import run_simulation
 from scripts.snellius.run_pre_trained_network.experiment import (
     PARAMS,
     PRE_TRAINED_STATE,
@@ -57,17 +58,15 @@ def main():
         PARAMS, t0=SETTINGS.t_start, t1=SETTINGS.t_start + SETTINGS.duration
     )
     cfg.settings = SETTINGS
-    cfg.save_at = SaveAt(steps=True, fn=save_fn)
+    cfg.save_at = SaveAt(t0=True, steps=True, fn=save_fn)
     cfg.save_file = str(
         Path(args.output_dir) / "results" / Path(PRE_TRAINED_STATE).stem
     )
 
-    # The state was stored as float32; cast back to float64 to match the model's state
-    y0 = jax.tree.map(
-        lambda arr: jnp.asarray(arr, dtype=jnp.float64),
-        load_final_state(PRE_TRAINED_STATE),
-    )
-    run_simulation(cfg, save_results=True, overwrite=True, named_result=True, y0=y0)
+    # run_simulation restores the saved state on the model (see restore_state)
+    y0 = load_final_state(PRE_TRAINED_STATE)
+    sol, _ = run_simulation(cfg, y0=y0)
+    save_results(cfg, sol)
 
 
 if __name__ == "__main__":

@@ -6,7 +6,6 @@ jax.config.update(
 
 import time
 
-import diffrax as dfx
 import jax.numpy as jnp
 from diffrax import SaveAt
 
@@ -16,10 +15,9 @@ from adaptive_snn.simulation_configs.single_synapse import (
     SingleSynapseParams,
     build_single_synapse_config,
 )
-from adaptive_snn.solver import solve_ODE
 from adaptive_snn.utils.metadata import write_info
 from adaptive_snn.utils.metrics import compute_CV_ISI
-from adaptive_snn.utils.runner import setup_simulation
+from adaptive_snn.utils.runner import setup_simulation, simulate_in_chunks
 from scripts.snellius._templates.experiment import load_variant, run_parser
 
 
@@ -53,9 +51,8 @@ def run(params: SingleSynapseParams, settings, output_file: str):
     cfg = build_single_synapse_config(params, t1=settings.t1, network_cls=LIFNetwork)
     cfg.settings = settings
 
-    # Set up once and call solve_ODE per chunk, such that model/args (and thus the jit cache) are reused
-    model, sim_args, simulation_key = setup_simulation(cfg)
-    solver = dfx.EulerHeun()
+    # The save function reads the E and I masks of the network
+    model, _, _ = setup_simulation(cfg)
     save_fn = make_save_fn(model.agent.network)
     steps_per_chunk = int(round(settings.chunk_length / cfg.dt))
     n_chunks = int(round(settings.t1 / settings.chunk_length))
@@ -68,27 +65,13 @@ def run(params: SingleSynapseParams, settings, output_file: str):
     sum_E_conductance, sum_I_conductance = [], []
     chunk_firing_rate, chunk_CV_ISI = [], []
 
-    y = model.initial
-    for chunk in range(n_chunks):
-        t0 = jnp.asarray(chunk * settings.chunk_length, dtype=jnp.float64)
-        t1 = jnp.asarray((chunk + 1) * settings.chunk_length, dtype=jnp.float64)
-        # Save after every step (save indices 1..steps_per_chunk)
-        save_at = SaveAt(
-            ts=t0 + cfg.dt * jnp.arange(1, steps_per_chunk + 1), fn=save_fn
-        )
-        sol = solve_ODE(
-            model,
-            solver,
-            t0,
-            t1,
-            cfg.dt,
-            y,
-            save_at=save_at,
-            args=sim_args,
-            return_final_state=True,
-            key=simulation_key,
-        )
-        (V, S, balance, E_conductance, I_conductance), y = sol.ys
+    chunk_times = [chunk * settings.chunk_length for chunk in range(n_chunks + 1)]
+    # Save after every step (save indices 1..steps_per_chunk)
+    make_save_at = lambda t0, t1: SaveAt(
+        ts=t0 + cfg.dt * jnp.arange(1, steps_per_chunk + 1), fn=save_fn
+    )
+    for chunk, sol in simulate_in_chunks(cfg, chunk_times, make_save_at):
+        (V, S, balance, E_conductance, I_conductance), _ = sol.ys
 
         if chunk >= first_saved_chunk:
             spikes.append(S)

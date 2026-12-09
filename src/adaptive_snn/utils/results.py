@@ -144,7 +144,7 @@ def load_result(path) -> dict[str, np.ndarray]:
             raise ValueError(
                 f"{path} is not a result file (no '{FIELDS}' entry); it might be in the old pickled format."
             )
-        out = {name: data[name] for name in data[FIELDS]}
+        out = {str(name): data[name] for name in data[FIELDS]}
         out["ts"] = data["ts"]
         return out
 

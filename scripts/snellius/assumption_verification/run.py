@@ -17,8 +17,8 @@ from adaptive_snn.simulation_configs.single_synapse import (
     build_single_synapse_config,
 )
 from adaptive_snn.utils.metadata import write_info
+from adaptive_snn.utils.results import save_part_of_state
 from adaptive_snn.utils.runner import run_batched_simulation, run_simulation
-from adaptive_snn.utils.save_helper import save_part_of_state
 from scripts.snellius._templates.experiment import load_variant, run_parser
 
 # Neuron 0 is an unperturbed reference; neuron i + 1 receives pulses of AMPLITUDES[i]
@@ -123,9 +123,7 @@ def compute_perturbation_response(
         pulse_amps=np.zeros(N_NEURONS),
         save_at=SaveAt(t1=True, fn=lambda t, x, args: save_part_of_state(x, S=True)),
     )
-    sol, _ = run_simulation(
-        warmup_config, save_results=False, load_if_exists=False, return_final_state=True
-    )
+    sol, _ = run_simulation(warmup_config, return_final_state=True)
     _, warmed_up_state = sol.ys
 
     def save_fn(t, x, args):
@@ -149,15 +147,10 @@ def compute_perturbation_response(
                 sim_key,
                 t1=n_steps * dt,
                 pulse_amps=pulse_amps,
-                save_at=SaveAt(steps=True, fn=save_fn),
+                save_at=SaveAt(t0=True, steps=True, fn=save_fn),
             )
         )
-    sols, _ = run_batched_simulation(
-        configs,
-        save_results=False,
-        load_if_exists=False,
-        y0s=[warmed_up_state] * n_sims,
-    )
+    sols, _ = run_batched_simulation(configs, y0s=[warmed_up_state] * n_sims)
 
     # Saved index k + 1 is the state after step k. Reshape to (epochs, step in epoch, ...) for all simulations.
     y_diff, V_diff, V_ref, perturbations, S_ref = (

@@ -7,7 +7,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.transforms import ScaledTranslation
 
-from adaptive_snn.utils.save_helper import load_named_result
+from adaptive_snn.utils.results import load_result
 
 RESULTS_DIR = "results/pendulum_main_run_final_20261121_194115/results"
 FIGURES_DIR = "figures/pendulum_main_run_final_20261121_194115"
@@ -96,7 +96,7 @@ def window_stats(run, window):
 def load_chunked_run(paths):
     """Concatenate chunks of one run in order. Each chunk after the first starts
     with the previous chunk's final sample, so that duplicate is dropped."""
-    chunks = [load_named_result(p) for p in paths]
+    chunks = [load_result(p) for p in paths]
     return {
         k: np.concatenate([c[k] if i == 0 else c[k][1:] for i, c in enumerate(chunks)])
         for k in chunks[0]

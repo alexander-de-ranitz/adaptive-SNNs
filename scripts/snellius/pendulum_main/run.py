@@ -1,11 +1,3 @@
-"""Train the pendulum network of one variant of an experiment, for all seeds of its settings in one batch.
-
-Used by pendulum_main and its ablations: python -m scripts.snellius.pendulum_main.run --experiment <module> --variant
-<name>. The settings must have seeds, chunk_times and saves_per_second (see pendulum_main/experiment.py).
-"""
-
-import re
-
 import jax
 
 jax.config.update("jax_enable_x64", True)
@@ -23,7 +15,8 @@ from adaptive_snn.simulation_configs.pendulum import (
     PendulumParams,
     build_pendulum_config,
 )
-from adaptive_snn.utils.runner import run_batched_simulation
+from adaptive_snn.utils.results import save_results
+from adaptive_snn.utils.runner import simulate_in_chunks
 from scripts.snellius._templates.experiment import load_variant, run_parser
 
 
@@ -152,66 +145,47 @@ def train(params: PendulumParams, settings, output_file: str):
     """Train params for every seed in settings.seeds, in one batch. Results are saved per seed and chunk to
     <output_file>_cfg_<i>_lr_<lr>_noise_floor_<noise_floor>_key_seed_<seed>_chunk_<chunk>.npz"""
     save_fn = make_save_fn(params)
-    configs = []
+    configs, base_files = [], []
     for i, seed in enumerate(settings.seeds):
         seed_params = replace(params, seed=seed)
         cfg = build_pendulum_config(seed_params, t1=settings.chunk_times[-1])
         cfg.settings = settings
-        cfg.save_file = (
+        configs.append(cfg)
+        base_files.append(
             output_file
             + f"_cfg_{i}_lr_{seed_params.lr}_noise_floor_{seed_params.noise_floor}_key_seed_{seed}"
         )
-        configs.append(cfg)
+
+    def make_save_at(t0, t1):
+        return SaveAt(
+            ts=jnp.linspace(t0, t1, int(settings.saves_per_second * (t1 - t0))),
+            fn=save_fn,
+        )
 
     start_time = time.time()
-    chunk_times = settings.chunk_times
-    N_chunks = len(chunk_times) - 1
-    t_prev = chunk_times[0]
-    y0s = None
-
+    n_chunks = len(settings.chunk_times) - 1
     print(
-        f"Starting simulation with {len(configs)} parallel runs in {N_chunks} chunks."
+        f"Starting simulation with {len(configs)} parallel runs in {n_chunks} chunks."
     )
-    for chunk in range(N_chunks):
-        chunk_t0 = t_prev
-        chunk_t1 = chunk_times[chunk + 1]  # (chunk + 1) * (full_t1) / N_chunks
-        for cfg in configs:
-            cfg.t0 = chunk_t0
-            cfg.t1 = chunk_t1
-            cfg.save_at = SaveAt(
-                ts=jnp.linspace(
-                    cfg.t0, cfg.t1, int(settings.saves_per_second * (cfg.t1 - cfg.t0))
-                ),
-                fn=save_fn,
-            )
-            if re.search(r"_chunk_\d+$", cfg.save_file):
-                cfg.save_file = re.sub(r"_chunk_\d+$", f"_chunk_{chunk}", cfg.save_file)
-            else:
-                cfg.save_file = cfg.save_file + f"_chunk_{chunk}"
-        t_prev = chunk_t1
-        start_chunk = time.time()
-        sol, models = run_batched_simulation(
-            configs,
-            save_results=True,
-            return_final_state=True,
-            named_result=True,
-            y0s=y0s,
-        )
-        end_chunk = time.time()
+    start_chunk = time.time()
+    for chunk, sol in simulate_in_chunks(configs, settings.chunk_times, make_save_at):
+        for cfg, base_file in zip(configs, base_files):
+            cfg.save_file = f"{base_file}_chunk_{chunk}"
+        save_results(configs, sol, final_state=True)
         print(
-            f"Simulation ({chunk + 1}/{N_chunks}) took {end_chunk - start_chunk:.2f} seconds."
+            f"Simulation ({chunk + 1}/{n_chunks}) took {time.time() - start_chunk:.2f} seconds."
         )
+        start_chunk = time.time()
 
-        final_states = sol.ys[1]
-        y0s = [
-            jax.tree.map(lambda arr: arr[i], final_states) for i in range(len(configs))
-        ]
-
-    end_time = time.time()
-    print(f"Total simulation time: {end_time - start_time:.2f} seconds.")
+    print(f"Total simulation time: {time.time() - start_time:.2f} seconds.")
 
 
 def main():
+    """Train the pendulum network of one variant of an experiment, for all seeds of its settings in one batch.
+
+    Used by pendulum_main and its ablations: python -m scripts.snellius.pendulum_main.run --experiment <module>
+    --variant <name>. The settings must have seeds, chunk_times and saves_per_second (see pendulum_main/experiment.py).
+    """
     print(f"Jax is using device: {jax.devices()[0]}")
     parser = run_parser("Train the pendulum network of one variant of an experiment")
     parser.add_argument(

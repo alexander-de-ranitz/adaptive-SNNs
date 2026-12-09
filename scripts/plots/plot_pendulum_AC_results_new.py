@@ -7,7 +7,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from adaptive_snn.utils.save_helper import load_named_result
+from adaptive_snn.utils.results import load_result
 
 PARAM_PATTERNS = {
     "lr": r"_lr_([0-9.e+-]+)_",
@@ -126,7 +126,7 @@ def load_runs(paths):
     runs = {}
     for cfg, chunks in sorted(by_cfg.items()):
         chunks.sort()
-        results = [load_named_result(p) for _, p in chunks]
+        results = [load_result(p) for _, p in chunks]
         run = {
             k: np.concatenate(
                 [
