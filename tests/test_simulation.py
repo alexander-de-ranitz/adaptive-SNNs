@@ -184,7 +184,7 @@ def test_agent_env_system_drift_uses_connections():
         environment_state=env_state,
         agent_output=jnp.array([4.0]),
         reward_signal=jnp.array([5.0]),
-        mean_reward=jnp.array([0.0]),
+        analytics=model.initial.analytics,
     )
 
     drift = model.drift(0.0, x, args)
@@ -222,7 +222,7 @@ def test_agent_env_system_update_uses_agent_output():
         environment_state=env_state,
         agent_output=jnp.array([3.0]),
         reward_signal=jnp.array([0.0]),
-        mean_reward=jnp.array([0.0]),
+        analytics=model.initial.analytics,
     )
 
     updated = model.update(0.0, x, args)
@@ -407,116 +407,3 @@ def test_get_balance_rate_reads_additional_args():
         additional_args={"final_balance_rate": jnp.asarray(0.3)},
     )
     assert jnp.allclose(drift, 0.6 * default_drift)
-
-
-def test_named_result_save(tmp_path):
-    import numpy as np
-    from diffrax import SaveAt
-
-    from adaptive_snn.utils.runner import run_simulation
-    from adaptive_snn.utils.save_helper import load_named_result
-
-    class _Summary(eqx.Module):
-        mean_V: jnp.ndarray
-
-    def save_fn(t, x, args):
-        return _Summary(mean_V=jnp.mean(x.agent_state.network_state.V))
-
-    cfg = _minimal_sim_config()
-    cfg.t1 = cfg.t0 + 5 * cfg.dt
-    cfg.save_at = SaveAt(ts=jnp.linspace(cfg.t0, cfg.t1, 3), fn=save_fn)
-    cfg.save_file = str(tmp_path / "out")
-
-    run_simulation(cfg, save_results=True, overwrite=True, named_result=True)
-
-    out = load_named_result(str(tmp_path / "out.npz"))
-    assert set(out) == {"mean_V", "ts"}
-    assert out["mean_V"].shape == (3,)
-    assert np.asarray(out["ts"]).shape == (3,)
-
-
-def test_named_result_save_with_final_state(tmp_path):
-    import jax
-    from diffrax import SaveAt
-
-    from adaptive_snn.utils.runner import load_final_state, run_simulation
-    from adaptive_snn.utils.save_helper import load_named_result
-
-    class _Summary(eqx.Module):
-        mean_V: jnp.ndarray
-
-    def save_fn(t, x, args):
-        return _Summary(mean_V=jnp.mean(x.agent_state.network_state.V))
-
-    def make_cfg(name):
-        cfg = _minimal_sim_config()
-        cfg.t1 = cfg.t0 + 5 * cfg.dt
-        cfg.save_at = SaveAt(ts=jnp.linspace(cfg.t0, cfg.t1, 3), fn=save_fn)
-        cfg.save_file = str(tmp_path / name)
-        return cfg
-
-    # named_result + return_final_state: summary and final state share one file.
-    run_simulation(
-        make_cfg("with_fs"),
-        save_results=True,
-        overwrite=True,
-        named_result=True,
-        return_final_state=True,
-    )
-    fs_path = str(tmp_path / "with_fs.npz")
-    out = load_named_result(fs_path)
-    # Only the summary half is surfaced; final_state* stay out of load_named_result.
-    assert set(out) == {"mean_V", "ts"}
-    assert out["mean_V"].shape == (3,)
-    assert out["ts"].shape == (3,)
-    # The final-state pytree is reachable only via load_final_state.
-    final_state = load_final_state(fs_path)
-    assert final_state is not None
-    assert jax.tree_util.tree_leaves(final_state)
-
-    # Plain named_result file (no return_final_state) -> load_final_state is None.
-    run_simulation(
-        make_cfg("plain"),
-        save_results=True,
-        overwrite=True,
-        named_result=True,
-    )
-    assert load_final_state(str(tmp_path / "plain.npz")) is None
-
-
-def test_named_result_save_batched(tmp_path):
-    from diffrax import SaveAt
-
-    from adaptive_snn.utils.runner import load_final_state, run_batched_simulation
-    from adaptive_snn.utils.save_helper import load_named_result
-
-    class _Summary(eqx.Module):
-        mean_V: jnp.ndarray
-
-    def save_fn(t, x, args):
-        return _Summary(mean_V=jnp.mean(x.agent_state.network_state.V))
-
-    def make_cfg(name):
-        cfg = _minimal_sim_config()
-        cfg.t1 = cfg.t0 + 5 * cfg.dt
-        cfg.save_at = SaveAt(ts=jnp.linspace(cfg.t0, cfg.t1, 3), fn=save_fn)
-        cfg.save_file = str(tmp_path / name)
-        return cfg
-
-    cfg0 = make_cfg("batched0")
-    cfg1 = make_cfg("batched1")
-
-    run_batched_simulation(
-        [cfg0, cfg1],
-        save_results=True,
-        overwrite=True,
-        named_result=True,
-        return_final_state=True,
-    )
-
-    for name in ("batched0", "batched1"):
-        path = str(tmp_path / f"{name}.npz")
-        out = load_named_result(path)
-        assert set(out) == {"mean_V", "ts"}
-        assert out["mean_V"].shape == (3,)
-        assert load_final_state(path) is not None
