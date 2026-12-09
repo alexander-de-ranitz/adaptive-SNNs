@@ -1,9 +1,3 @@
-"""The pendulum actor-critic task: its hyperparameters (PendulumParams) and the simulation config built from them.
-
-The defaults of PendulumParams are the settings of the main experiment (scripts/snellius/pendulum_main). Experiments
-only list the parameters in which they differ, e.g. replace(PendulumParams(), lr=500.0, seed=10101).
-"""
-
 from dataclasses import dataclass, replace
 
 import jax
@@ -22,6 +16,12 @@ from adaptive_snn.utils.encoding import poisson_grid_encoding
 
 @dataclass(frozen=True)
 class PendulumParams:
+    """Hyperparameters of the pendulum actor-critic task (see build_pendulum_config).
+
+    The defaults are the settings of the main experiment (scripts/snellius/pendulum_main). Experiments only list the
+    parameters in which they differ, e.g. replace(PendulumParams(), lr=500.0, seed=10101).
+    """
+
     seed: int = 0  # Sets the network structure, the input spikes, the noise and the environment resets
 
     # Network

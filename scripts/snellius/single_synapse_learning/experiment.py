@@ -1,7 +1,3 @@
-"""Single synapse learning: the weight updates of every learning rule (see run.py) for a twin pair of neurons, of which
-only one is perturbed. Every job simulates n_trials trials in parallel, which serve as each other's external noise.
-Independent jobs (seeds) act as independent networks."""
-
 from dataclasses import dataclass, replace
 
 from adaptive_snn.simulation_configs.single_synapse import SingleSynapseParams
@@ -11,6 +7,10 @@ RUN_MODULE = "scripts.snellius.single_synapse_learning.run"
 
 @dataclass(frozen=True)
 class Settings:
+    """Single synapse learning: the weight updates of every learning rule (see run.py) for a twin pair of neurons, of
+    which only one is perturbed. Every job simulates n_trials trials in parallel, which serve as each other's external
+    noise. Independent jobs (seeds) act as independent networks."""
+
     n_trials: int  # Trials simulated in parallel
     t1: float  # End time of the simulation
     start_save: float  # Time from which to accumulate weight updates

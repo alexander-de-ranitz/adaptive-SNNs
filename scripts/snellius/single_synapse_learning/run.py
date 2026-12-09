@@ -6,7 +6,6 @@ jax.config.update(
 
 import time
 
-import diffrax as dfx
 import jax.numpy as jnp
 import jax.random as jr
 import numpy as np
@@ -20,9 +19,8 @@ from adaptive_snn.simulation_configs.single_synapse import (
     SingleSynapseParams,
     build_single_synapse_config,
 )
-from adaptive_snn.solver.solver import solve_ODE_batched, stack_pytrees
 from adaptive_snn.utils.metadata import write_info
-from adaptive_snn.utils.runner import setup_simulation
+from adaptive_snn.utils.runner import simulate_in_chunks
 from scripts.snellius._templates.experiment import load_variant, run_parser
 
 # Many independent trials of the task are simulated in parallel. Each trial consists of a perturbed
@@ -184,16 +182,6 @@ def run(params: SingleSynapseParams, settings, output_file: str):
     ]
     assert jnp.all(configs[0].lr == 0.0), "Multi Delta_V requires frozen weights"
 
-    # Set up and stack once, then call solve_ODE_batched per chunk, carrying over the (stacked) final states.
-    # Re-stacking the per-trial models, args and states every chunk makes host memory grow steadily.
-    models, sim_args, sim_keys = zip(*(setup_simulation(config) for config in configs))
-    y0s = stack_pytrees([model.initial for model in models])
-    models, sim_args, sim_keys = (
-        stack_pytrees(list(models)),
-        stack_pytrees(list(sim_args)),
-        jnp.stack(sim_keys),
-    )
-    solver = dfx.EulerHeun()
     dt = configs[0].dt
     steps_per_chunk = int(round(settings.chunk_length / dt))
     n_chunks = int(round(settings.t1 / settings.chunk_length))
@@ -208,25 +196,13 @@ def run(params: SingleSynapseParams, settings, output_file: str):
         0.0  # Summed RPE over all trials and saved steps, to estimate the mean RPE
     )
 
-    for chunk in range(n_chunks):
-        t0 = chunk * settings.chunk_length
-        save_at = SaveAt(ts=t0 + dt * jnp.arange(1, steps_per_chunk + 1), fn=save_fn)
-        sols = solve_ODE_batched(
-            models=models,
-            solver=solver,
-            # Pass times as arrays rather than floats, such that they are not static and the jit cache is reused
-            t0=jnp.asarray(t0, dtype=jnp.float64),
-            t1=jnp.asarray(t0 + settings.chunk_length, dtype=jnp.float64),
-            dt0=dt,
-            y0s=y0s,
-            save_at=save_at,
-            return_final_state=True,
-            args=sim_args,
-            keys=sim_keys,
-        )
-        (eligibility, rpe), y0s = (
-            sols.ys
-        )  # (B, steps, N_TRACES), (B, steps), stacked final states
+    chunk_times = [chunk * settings.chunk_length for chunk in range(n_chunks + 1)]
+    # Save after every step of the chunk
+    make_save_at = lambda t0, t1: SaveAt(
+        ts=t0 + dt * jnp.arange(1, steps_per_chunk + 1), fn=save_fn
+    )
+    for chunk, sols in simulate_in_chunks(configs, chunk_times, make_save_at):
+        (eligibility, rpe), _ = sols.ys  # (B, steps, N_TRACES), (B, steps)
 
         if chunk < first_saved_chunk:
             continue

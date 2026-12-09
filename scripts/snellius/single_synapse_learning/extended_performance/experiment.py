@@ -1,5 +1,3 @@
-"""Same experiment as single_synapse_learning, over a wider range of perturbation sizes and synaptic weights."""
-
 from scripts.snellius.single_synapse_learning import experiment as base
 
 RUN_MODULE = base.RUN_MODULE
@@ -9,6 +7,7 @@ N_SEEDS = 4  # Independent networks (of n_trials parallel trials each) per param
 
 
 def _variants():
+    """The single_synapse_learning experiment, over a wider range of perturbation sizes and synaptic weights."""
     seed = 1234 * 5432
     for i in range(N_SEEDS):
         seed += 123 * 321

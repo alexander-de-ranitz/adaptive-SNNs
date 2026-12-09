@@ -1,12 +1,3 @@
-"""Shared structure of the experiments run through scripts/snellius/_templates/launch.py.
-
-An experiment is a module (scripts/snellius/<experiment>/experiment.py) that defines:
-    RUN_MODULE  module run once per variant, as
-                python -m <RUN_MODULE> --experiment <experiment module> --variant <name> --output_file <path>
-    SETTINGS    settings shared by all variants (a dataclass instance), e.g. durations and seeds
-    VARIANTS    {name: params}, the task parameters of every variant (dataclass instances)
-"""
-
 import argparse
 import importlib
 from types import ModuleType
@@ -35,7 +26,14 @@ def run_parser(description: str) -> argparse.ArgumentParser:
 
 
 def load_variant(args: argparse.Namespace) -> tuple[ModuleType, Any, Any]:
-    """The experiment module, and the params and settings of the variant selected by the parsed run arguments."""
+    """The experiment module, and the params and settings of the variant selected by the parsed run arguments.
+
+    An experiment is a module (scripts/snellius/<experiment>/experiment.py, run through launch.py) that defines:
+        RUN_MODULE  module run once per variant, as
+                    python -m <RUN_MODULE> --experiment <experiment module> --variant <name> --output_file <path>
+        SETTINGS    settings shared by all variants (a dataclass instance), e.g. durations and seeds
+        VARIANTS    {name: params}, the task parameters of every variant (dataclass instances)
+    """
     experiment = importlib.import_module(args.experiment)
     if args.variant not in experiment.VARIANTS:
         raise KeyError(

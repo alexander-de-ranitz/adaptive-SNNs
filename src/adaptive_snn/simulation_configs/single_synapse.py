@@ -1,11 +1,3 @@
-"""The single synapse task: its hyperparameters (SingleSynapseParams) and the simulation config built from them.
-
-Unconnected neurons that all receive the same three Poisson inputs: background E and I inputs, and a low-rate input to
-the synapse to be learned. Weights are frozen (lr = 0) and there is no reward prediction (RPE = reward). Every spike of
-the network output increments the reward, which decays exponentially. The input spike trains are drawn from
-args["input_key"], such that batched runs can each receive their own inputs.
-"""
-
 from dataclasses import dataclass
 
 import jax
@@ -57,8 +49,16 @@ def build_single_synapse_config(
     network_cls: type[AbstractNeuronModel] = GatedLIFNetwork,
     key: Array | None = None,
 ) -> SimulationConfig:
-    """Config of the single synapse task. key overrides jr.PRNGKey(params.seed), e.g. for keys derived from the seed;
-    it is split into the simulation key and the input key."""
+    """Config of the single synapse task.
+
+    Unconnected neurons that all receive the same three Poisson inputs: background E and I inputs, and a low-rate input
+    to the synapse to be learned. Weights are frozen (lr = 0) and there is no reward prediction (RPE = reward). Every
+    spike of the network output increments the reward, which decays exponentially. The input spike trains are drawn from
+    args["input_key"], such that batched runs can each receive their own inputs.
+
+    key overrides jr.PRNGKey(params.seed), e.g. for keys derived from the seed; it is split into the simulation key and
+    the input key.
+    """
     p = params
     if p.twin and p.N_neurons not in (None, 2):
         raise ValueError(

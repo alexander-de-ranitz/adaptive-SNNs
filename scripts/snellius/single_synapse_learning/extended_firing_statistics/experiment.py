@@ -1,6 +1,3 @@
-"""Firing statistics (rate, CV of the ISIs, voltage, E/I balance and conductances) of a single unconnected LIF neuron of
-the single synapse task, over perturbation sizes, target balances and background weights."""
-
 from dataclasses import dataclass
 
 from adaptive_snn.simulation_configs.single_synapse import SingleSynapseParams
@@ -10,6 +7,9 @@ RUN_MODULE = "scripts.snellius.single_synapse_learning.extended_firing_statistic
 
 @dataclass(frozen=True)
 class Settings:
+    """Firing statistics (rate, CV of the ISIs, voltage, E/I balance and conductances) of a single unconnected LIF
+    neuron of the single synapse task, over perturbation sizes, target balances and background weights."""
+
     t1: float  # End time of the simulation
     start_save: float  # Time from which to compute the firing statistics
     chunk_length: float  # The simulation is run, and statistics are stored, in chunks of this length

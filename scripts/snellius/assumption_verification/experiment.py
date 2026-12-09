@@ -1,6 +1,3 @@
-"""Perturbation response: the effect of conductance pulses on the spiking and voltage of a neuron (see run.py), from
-which dy(t)/dg and dV(t)/dg are estimated. Every variant (seed) runs n_sims simulations in parallel."""
-
 from dataclasses import dataclass, replace
 
 from adaptive_snn.simulation_configs.single_synapse import SingleSynapseParams
@@ -10,6 +7,9 @@ RUN_MODULE = "scripts.snellius.assumption_verification.run"
 
 @dataclass(frozen=True)
 class Settings:
+    """Perturbation response: the effect of conductance pulses on the spiking and voltage of a neuron (see run.py), from
+    which dy(t)/dg and dV(t)/dg are estimated. Every variant (seed) runs n_sims simulations in parallel."""
+
     n_sims: int  # Simulations run in parallel
     n_epochs: int  # Pulses per neuron per simulation
     warmup_time: float  # The network is warmed up (I weights balanced) for this long before the pulses

@@ -1,6 +1,3 @@
-"""Main pendulum experiment: training of the actor-critic network on the pendulum task, for the ungated rule and the
-gated rule (with per-neuron centering). Every variant is trained for each of the seeds, in one batch."""
-
 from dataclasses import dataclass, replace
 
 from jax import numpy as jnp
@@ -12,6 +9,9 @@ RUN_MODULE = "scripts.snellius.pendulum_main.run"
 
 @dataclass(frozen=True)
 class Settings:
+    """Main pendulum experiment: training of the actor-critic network on the pendulum task, for the ungated rule and
+    the gated rule (with per-neuron centering). Every variant is trained for each of the seeds, in one batch."""
+
     seeds: tuple[int, ...]  # Trained in one batch
     chunk_times: tuple[float, ...]  # Training is run in chunks, each saved separately
     saves_per_second: float  # Rate at which the summary statistics are saved
