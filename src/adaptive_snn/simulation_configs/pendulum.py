@@ -58,6 +58,8 @@ class PendulumParams:
     # ungated rule
     centering: bool | None = True
     lr: float = 0.0
+    # If True, the I weights are learned as well
+    learn_I_weights: bool = False
     actor_warmup_time: float = 300.0
     # If given, the actor learns from the RPE minus its running mean with this time constant (s), i.e. a zero-mean RPE.
     # The critic always learns from the uncentered RPE. None: the actor learns from the uncentered RPE
@@ -251,6 +253,7 @@ def build_pendulum_config(
         noise_scaling_factor=0.0,
         noise_floor=jnp.asarray(p.noise_floor),
         use_noise=jnp.array([p.noise]),
+        learn_I_weights=p.learn_I_weights,
         actor_warmup_time=p.actor_warmup_time,
         critic_warmup_time=p.critic_warmup_time,
         key=key,
