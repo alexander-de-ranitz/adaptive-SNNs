@@ -19,7 +19,7 @@ class Settings:
 
 SETTINGS = Settings(
     seeds=(10101, 20202, 30303, 40404, 50505),
-    chunk_times=(0.0, 1000.0, 2000.0, 3000.0),
+    chunk_times=(0.0, 1000.0, 2000.0),
     saves_per_second=5.0,
 )
 
