@@ -1,6 +1,7 @@
 """Launch every variant of an experiment as a qcg-pilotjob job (see scripts/snellius/_templates/experiment.py).
 
     python scripts/snellius/_templates/launch.py --output_dir <dir> --experiment <experiment module> [--gpu] [--num_cores N]
+        [--variants <regex> ...]
 
 The metadata of the launch, the experiment settings and the params of every variant are written to
 <output_dir>/run_info.json; the results and logs go to <output_dir>/results and <output_dir>/logs.
@@ -9,6 +10,7 @@ The metadata of the launch, the experiment settings and the params of every vari
 import argparse
 import importlib
 import os
+import re
 import shlex
 import sys
 from pathlib import Path
@@ -115,6 +117,23 @@ def build_jobs(
     return jobs
 
 
+def select_variants(variants: dict, patterns: list[str] | None) -> dict:
+    """The variants whose name contains a match of one of the regular expressions in patterns (all variants if patterns
+    is None). Raises an error if a pattern matches no variant, to catch typos."""
+    if patterns is None:
+        return dict(variants)
+    for pattern in patterns:
+        if not any(re.search(pattern, name) for name in variants):
+            raise ValueError(
+                f"Pattern {pattern!r} matches no variant; the variants are: {', '.join(variants)}"
+            )
+    return {
+        name: params
+        for name, params in variants.items()
+        if any(re.search(pattern, name) for pattern in patterns)
+    }
+
+
 def submit(jobs: Jobs, *, gpu: bool = False) -> None:
     """Submit ``jobs`` to a local qcg-pilotjob manager and wait for completion."""
     if gpu:
@@ -149,9 +168,19 @@ def main():
     )
     parser.add_argument("--gpu", action="store_true", help="Give every job a GPU")
     parser.add_argument("--num_cores", type=int, default=1, help="Cores per job")
+    parser.add_argument(
+        "--variants",
+        type=str,
+        nargs="+",
+        default=None,
+        help="Only launch the variants whose name contains one of these regular expressions (re.search), e.g. "
+        "delta_V_-11_. By default, all variants are launched",
+    )
     args = parser.parse_args()
 
     experiment = importlib.import_module(args.experiment)
+    variants = select_variants(experiment.VARIANTS, args.variants)
+    print(f"Launching {len(variants)} variant(s): {', '.join(variants)}", flush=True)
     output_dir = Path(args.output_dir)
     log_dir, results_dir = output_dir / "logs", output_dir / "results"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -164,13 +193,13 @@ def main():
             "experiment": args.experiment,
             "run_module": experiment.RUN_MODULE,
             "settings": to_jsonable(experiment.SETTINGS),
-            "variants": to_jsonable(experiment.VARIANTS),
+            "variants": to_jsonable(variants),
         },
     )
     jobs = build_jobs(
         experiment.RUN_MODULE,
         args.experiment,
-        list(experiment.VARIANTS),
+        list(variants),
         log_dir,
         results_dir,
         gpu=args.gpu,
