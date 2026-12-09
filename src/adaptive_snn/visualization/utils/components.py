@@ -448,24 +448,20 @@ def _plot_conductance_frequency_spectrum(
 
 def _plot_noise_distribution_STA(
     ax: Axes,
-    sol,
-    model,
+    S: jnp.ndarray,
+    perturbations: jnp.ndarray,
     neurons_to_plot: jnp.ndarray | None = None,
     noise_std: float | None = None,
     **plot_kwargs,
 ):
-    """Plot the spike-triggered average (STA) of the noise process
+    """Plot the spike-triggered average (STA) of the noise process, from the spikes S and perturbations (time, neuron).
 
     Providing the noise_level allows overlaying the analytical noise distribution for comparison.
     """
-    state = sol.ys
-    lif_state = get_LIF_state(state)
-    perturbations = get_LIF_state(state).perturbations
-
     if neurons_to_plot is None:
-        neurons_to_plot = jnp.arange(lif_state.S.shape[1])
+        neurons_to_plot = jnp.arange(S.shape[1])
 
-    spike_times = jnp.nonzero(lif_state.S[:, neurons_to_plot])
+    spike_times = jnp.nonzero(S[:, neurons_to_plot])
     noise_at_spike_time = []
     noise_all_time = []
     for i, neuron_idx in enumerate(neurons_to_plot):

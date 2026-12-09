@@ -10,9 +10,9 @@ from adaptive_snn.models.reward_prediction.critic import (
     CriticPrediction,
     LinearReadoutCritic,
 )
-from adaptive_snn.simulation_configs.pendulum_AC_config import (
-    TAU_DISCOUNT,
-    create_pendulum_AC_config,
+from adaptive_snn.simulation_configs.pendulum import (
+    PendulumParams,
+    build_pendulum_config,
 )
 from adaptive_snn.solver import solve_ODE
 from adaptive_snn.utils.runner import setup_simulation
@@ -20,7 +20,8 @@ from adaptive_snn.utils.runner import setup_simulation
 
 def test_TD_error():
     # Use the config to generate the model and args for the simulation
-    cfg = create_pendulum_AC_config(key=jr.PRNGKey(0), N_neurons=10)
+    params = PendulumParams(N_neurons=10)
+    cfg = build_pendulum_config(params, t1=5.0)
     model, args, key = setup_simulation(cfg)
     model: AgentEnvSystem = model  # Type hint for clarity
     initial_state: SystemState = model.initial
@@ -60,7 +61,7 @@ def test_TD_error():
     )
 
     # Check that the TD error is computed correctly
-    gamma = 1 - cfg.dt / TAU_DISCOUNT
+    gamma = 1 - cfg.dt / params.tau_discount
     # this is the Euler discretization of the TD error: RPE = reward - predicted_reward + gamma * new_value - previous_value
     expected_RPE = (-0.2 - 0.15) + gamma * expected_new_value - expected_previous_value
     assert jnp.allclose(
@@ -146,8 +147,9 @@ def test_critic_convergence_static_target():
 
 
 def test_critic_convergence_full():
-    cfg = create_pendulum_AC_config(key=jr.PRNGKey(0), N_neurons=10)
-    _, _, _ = setup_simulation(cfg)
+    _, _, _ = setup_simulation(
+        build_pendulum_config(PendulumParams(N_neurons=10), t1=5.0)
+    )
 
     critic = LinearReadoutCritic(input_dim=2)
     agent = Agent(neuron_model=DummyModel(), reward_prediction_model=critic)

@@ -17,9 +17,11 @@ from adaptive_snn.models.networks import (
     EligibilityLIFState,
     GatedLIFNetwork,
 )
-from adaptive_snn.simulation_configs.single_synapse_config import (
-    create_single_synapse_config,
+from adaptive_snn.simulation_configs.single_synapse import (
+    SingleSynapseParams,
+    build_single_synapse_config,
 )
+from adaptive_snn.utils.results import save_results
 from adaptive_snn.utils.runner import run_simulation
 
 MAX_TIME_DIFF = 0.1
@@ -72,8 +74,9 @@ class NoDecayEligibilityLIFNetwork(EligibilityLIFNetwork):
 
 
 def compute_eligibility_changes_around_spikes(sol) -> list[tuple[float, float]]:
-    result = sol.ys
-    pre_synaptic_spikes, post_synaptic_spikes, eligibility = result
+    pre_synaptic_spikes = sol.ys["pre_synaptic_spikes"]
+    post_synaptic_spikes = sol.ys["post_synaptic_spikes"]
+    eligibility = sol.ys["eligibility"]
 
     # Plot how the eligibility changes over time and how it relates to pre- and post-synaptic spikes
     post_synaptic_spike_times = sol.ts[post_synaptic_spikes == 1]
@@ -123,14 +126,12 @@ def compute_eligibility_changes_around_spikes(sol) -> list[tuple[float, float]]:
 
 
 def run_sim(id, key):
-    config = create_single_synapse_config(
-        key,
-        network_cls=NoDecayGatedLIFNetwork,
-        learned_weight=5.0,
-        noise_floor=1e-9,
+    config = build_single_synapse_config(
+        SingleSynapseParams(learned_weight=5.0, noise_floor=1e-9, delta_V=0.5**13),
         t1=30,
+        network_cls=NoDecayGatedLIFNetwork,
+        key=key,
     )
-    config.delta_V = 0.5**13
 
     def save_fn(t, x: SystemState, args):
         pre_synaptic_spikes = args["input_spike_fn"](t, None, args)[
@@ -140,9 +141,13 @@ def run_sim(id, key):
         eligibility = x.agent_state.network_state.features.eligibility[
             0, -1
         ].squeeze()  # Eligibility for the synapse from input 2 to neuron 0
-        return (pre_synaptic_spikes, post_synaptic_spikes, eligibility)
+        return {
+            "pre_synaptic_spikes": pre_synaptic_spikes,
+            "post_synaptic_spikes": post_synaptic_spikes,
+            "eligibility": eligibility,
+        }
 
-    save_at = SaveAt(steps=True, fn=lambda t, x, args: save_fn(t, x, args))
+    save_at = SaveAt(t0=True, steps=True, fn=lambda t, x, args: save_fn(t, x, args))
 
     config.save_at = save_at
 
@@ -153,7 +158,9 @@ def run_sim(id, key):
         else "default"
     )
     config.save_file = f"results/STDP_plot/STDP_no_decay_{model}_simulation_{id}"
-    return run_simulation(config, save_results=True, overwrite=True)
+    sol, model = run_simulation(config)
+    save_results(config, sol)
+    return sol, model
 
 
 def plot_STDP():

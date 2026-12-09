@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from adaptive_snn.models.environments import PendulumEnvironment
-from adaptive_snn.utils.save_helper import load_named_result
+from adaptive_snn.utils.results import load_result
 
 RESULTS_DIR = "results/run_pre_trained_network_20261112_174840/results"
 FIGURES_DIR = "figures/run_pre_trained_network"
@@ -124,7 +124,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     (path,) = glob.glob(str(Path(args.results_dir) / "*.npz"))
-    run = load_named_result(path)
+    run = load_result(path)
     figures_dir = Path(args.figures_dir)
     figures_dir.mkdir(parents=True, exist_ok=True)
 

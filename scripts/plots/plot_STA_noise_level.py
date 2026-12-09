@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import jax
 
 jax.config.update("jax_enable_x64", True)
@@ -8,43 +10,55 @@ from diffrax import SaveAt
 from matplotlib import pyplot as plt
 from scipy.optimize import curve_fit
 
-from adaptive_snn.simulation_configs.single_synapse_config import (
-    create_single_synapse_config,
+from adaptive_snn.simulation_configs.single_synapse import (
+    SingleSynapseParams,
+    build_single_synapse_config,
 )
+from adaptive_snn.utils.results import load_result, save_results
 from adaptive_snn.utils.runner import run_simulation
-from adaptive_snn.utils.save_helper import save_part_of_state
 from adaptive_snn.visualization import plot_noise_STA
 
 
+def run_or_load(config) -> dict:
+    """The saved result of the config, which is simulated and saved first if there is none."""
+    path = Path(config.normalized_save_file())
+    if not path.exists():
+        sol, _ = run_simulation(config)
+        save_results(config, sol)
+    return load_result(path)
+
+
 def plot_noise_level_STA():
-    sols = []
+    results = []
     key = jr.PRNGKey(15105)
     min_noises = [1e-10, 1e-9, 10e-9]
     for i, noise_level in enumerate(min_noises):
         key = jr.fold_in(key, i)
-        config = create_single_synapse_config(
-            key, learned_weight=1.0, noise_floor=noise_level, balance=0.01, t1=510
+        config = build_single_synapse_config(
+            SingleSynapseParams(
+                learned_weight=1.0, noise_floor=noise_level, balance=0.01
+            ),
+            t1=510,
+            key=key,
         )
 
         save_at = SaveAt(
             ts=jnp.linspace(10, config.t1, int((config.t1 - 10) / config.dt)),
-            fn=lambda t, x, args: save_part_of_state(
-                x,
-                S=True,
-                V=True,
-                perturbations=True,
-            ),
+            fn=lambda t, x, args: {
+                "S": x.agent_state.network_state.S,
+                "V": x.agent_state.network_state.V,
+                "perturbations": x.agent_state.network_state.perturbations,
+            },
         )
         config.save_at = save_at
 
         config.save_file = f"results/STA/STA_noise_level_{noise_level:.0e}.npz"
 
-        sol, model = run_simulation(config, save_results=True)
-        sols.append(sol)
+        results.append(run_or_load(config))
 
     plot_noise_STA(
-        sols,
-        model.agent.network if model is not None else None,
+        [result["S"] for result in results],
+        [result["perturbations"] for result in results],
         noise_levels=min_noises,
         neurons_to_plot=jnp.array([0]),
     )
@@ -52,26 +66,26 @@ def plot_noise_level_STA():
 
 def plot_STA_voltage_trace():
     save_at = SaveAt(
+        t0=True,
         steps=True,
-        fn=lambda t, x, args: save_part_of_state(
-            x,
-            S=True,
-            V=True,
-        ),
+        fn=lambda t, x, args: {
+            "S": x.agent_state.network_state.S,
+            "V": x.agent_state.network_state.V,
+        },
     )
 
     key = jr.PRNGKey(26358)
 
-    config = create_single_synapse_config(
-        key, learned_weight=1.0, noise_floor=0.0, t1=100
+    config = build_single_synapse_config(
+        SingleSynapseParams(learned_weight=1.0, noise_floor=0.0), t1=100, key=key
     )
     config.save_at = save_at
     config.save_file = "results/STA_voltage_trace.npz"
-    sol, model = run_simulation(config, save_results=True)
+    result = run_or_load(config)
 
     # Get info from first neuron only
-    S = sol.ys.agent_state.network_state.S[:, 0]
-    V = sol.ys.agent_state.network_state.V[:, 0]
+    S = result["S"][:, 0]
+    V = result["V"][:, 0]
 
     V_STA = []
     spike_idx = jnp.where(S == 1)[0]
@@ -121,25 +135,25 @@ def plot_STA_voltage_trace():
 
 def plot_perturbation_by_voltage():
     save_at = SaveAt(
+        t0=True,
         steps=True,
-        fn=lambda t, x, args: save_part_of_state(
-            x,
-            V=True,
-            perturbations=True,
-        ),
+        fn=lambda t, x, args: {
+            "V": x.agent_state.network_state.V,
+            "perturbations": x.agent_state.network_state.perturbations,
+        },
     )
 
     key = jr.PRNGKey(26358)
 
-    config = create_single_synapse_config(
-        key, learned_weight=1.0, noise_floor=10e-9, t1=500
+    config = build_single_synapse_config(
+        SingleSynapseParams(learned_weight=1.0, noise_floor=10e-9), t1=500, key=key
     )
     config.save_at = save_at
     config.save_file = "results/STA_perturbation_by_voltage.npz"
-    sol, model = run_simulation(config, save_results=True, overwrite=False)
+    result = run_or_load(config)
 
-    V = sol.ys.agent_state.network_state.V[:, 0]
-    perturbations = sol.ys.agent_state.network_state.perturbations[:, 0]
+    V = result["V"][:, 0]
+    perturbations = result["perturbations"][:, 0]
 
     # Bin the voltage values and compute the mean perturbation for each bin
     num_bins = 100

@@ -1,13 +1,12 @@
 import argparse
-import glob
-import re
+import math
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.transforms import ScaledTranslation
 
-from adaptive_snn.utils.save_helper import load_named_result
+from adaptive_snn.utils.results import find_runs
 
 RESULTS_DIR = "results/pendulum_main_run_final_20261121_194115/results"
 FIGURES_DIR = "figures/pendulum_main_run_final_20261121_194115"
@@ -37,19 +36,12 @@ def make_delta_V_label(delta_v):
         return rf"$\Delta V=2^{{{delta_v}}}$"
 
 
-def parse_file_params(path):
-    name = Path(path).name
-    delta_v = (
-        m.group(1) if (m := re.search(r"_delta_V_(inf|None|-?\d+)_", name)) else None
-    )
-    noise_floor = (
-        float(m.group(1))
-        if (m := re.search(r"_noise_floor_([0-9.e+-]+)_", name))
-        else None
-    )
-    lr = float(m.group(1)) if (m := re.search(r"_lr_([0-9.]+)_", name)) else None
-    seed = int(m.group(1)) if (m := re.search(r"_seed_(\d+)", name)) else None
-    return delta_v, noise_floor, lr, seed
+def delta_V_key(params):
+    """The delta_V of a run, as in DELTA_V_ORDER."""
+    if params["network"] == "EligibilityLIFNetwork":
+        return "None"
+    exponent = params["delta_V_exponent"]
+    return "inf" if math.isinf(exponent) else str(int(exponent))
 
 
 def window_stats(run, window):
@@ -93,33 +85,26 @@ def window_stats(run, window):
     }
 
 
-def load_chunked_run(paths):
-    """Concatenate chunks of one run in order. Each chunk after the first starts
-    with the previous chunk's final sample, so that duplicate is dropped."""
-    chunks = [load_named_result(p) for p in paths]
-    return {
-        k: np.concatenate([c[k] if i == 0 else c[k][1:] for i, c in enumerate(chunks)])
-        for k in chunks[0]
-    }
-
-
 def load_all_stats(results_dir, window):
     """Return stats[delta_v][noise_floor][lr] = list of per-seed window_stats dicts,
-    containing only the delta_V / noise floor / lr combinations present in the data."""
+    containing only the delta_V / noise floor / lr combinations present in the data.
+    Only the networks of the main experiment are included: the ungated rule and the
+    gated rule (GatedLIFNetwork) with per-neuron centering."""
     stats = {}
-    runs = {}
-    for path in glob.glob(str(Path(results_dir) / "*.npz")):
-        m = re.match(r"(.*)_chunk_(\d+)\.npz$", path)
-        runs.setdefault(m.group(1), []).append((int(m.group(2)), path))
-    for run_name, chunk_paths in sorted(runs.items()):
-        delta_v, noise_floor, lr, _seed = parse_file_params(run_name)
+    for run in find_runs(results_dir):
+        params = run.params
+        delta_v, noise_floor = delta_V_key(params), params["noise_floor"]
         if delta_v not in DELTA_V_ORDER or noise_floor not in NOISE_FLOOR_ORDER:
             continue
-        print(f"Loading {Path(run_name).name} ({len(chunk_paths)} chunks)")
-        run = load_chunked_run([p for _, p in sorted(chunk_paths)])
+        main_network = params["network"] == "EligibilityLIFNetwork" or (
+            params["network"] == "GatedLIFNetwork" and params["centering"]
+        )
+        if not main_network:
+            continue
+        print(f"Loading {run.files[0].name} ({len(run.files)} chunks)")
         stats.setdefault(delta_v, {}).setdefault(noise_floor, {}).setdefault(
-            lr, []
-        ).append(window_stats(run, window))
+            params["lr"], []
+        ).append(window_stats(run.load(), window))
     return stats
 
 

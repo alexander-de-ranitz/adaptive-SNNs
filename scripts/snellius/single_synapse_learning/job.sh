@@ -12,7 +12,8 @@
 REPO_DIR="${REPO_DIR:-$HOME/adaptive_SNNs}"
 
 export JOB_NAME="single_synapse_learning"
-export LAUNCH_SCRIPT="scripts/snellius/single_synapse_learning/launch.py"
+export LAUNCH_SCRIPT="scripts/snellius/_templates/launch.py"
+export LAUNCH_ARGS="--experiment scripts.snellius.single_synapse_learning.experiment"
 export JAX_PLATFORM="cpu"
 
 source "$REPO_DIR/scripts/snellius/_templates/job_template.sh"

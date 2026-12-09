@@ -13,6 +13,7 @@
 #   REPO_DIR       repo checkout on the cluster (default: $HOME/adaptive_SNNs)
 #   RESULT_PREFIX  results directory prefix (default: $JOB_NAME)
 #   LAUNCH_ARGS    extra arguments passed on to LAUNCH_SCRIPT
+#   NOTES          free-text description of the run, saved in run_info.json and every _info.json
 
 set -uo pipefail
 

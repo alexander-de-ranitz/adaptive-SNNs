@@ -32,11 +32,12 @@ from diffrax import SaveAt
 from matplotlib import pyplot as plt
 
 from adaptive_snn.models.networks import LIFNetwork, LIFState
-from adaptive_snn.simulation_configs.single_synapse_config import (
-    create_single_synapse_config,
+from adaptive_snn.simulation_configs.single_synapse import (
+    SingleSynapseParams,
+    build_single_synapse_config,
 )
+from adaptive_snn.utils.results import save_part_of_state
 from adaptive_snn.utils.runner import run_batched_simulation, run_simulation
-from adaptive_snn.utils.save_helper import save_part_of_state
 
 PULSE_AMPLITUDE = 30e-9  # 30 nS, applied to neuron 1 only
 OUTPUT_PATH = Path("figures/example_perturbation_response")
@@ -94,15 +95,17 @@ class SinglePulseNetwork(LIFNetwork):
 def make_config(key, t0, t1, save_at, pulse_step=-1, g_offset=0.0, balance=jnp.nan):
     """Config of two neurons with identical inputs, drawn from key per absolute time step (so the inputs of a run
     started at t0 > 0 continue those of a run started at 0 with the same key). pulse_step = -1 means no pulse."""
-    config = create_single_synapse_config(
-        key,
-        network_cls=SinglePulseNetwork,
-        N_neurons=2,
-        background_weight=1.0,
-        learned_weight=1.0,
-        noise_floor=0.0,
-        balance=balance,
+    config = build_single_synapse_config(
+        SingleSynapseParams(
+            N_neurons=2,
+            background_weight=1.0,
+            learned_weight=1.0,
+            noise_floor=0.0,
+            balance=balance,
+        ),
         t1=t1,
+        network_cls=SinglePulseNetwork,
+        key=key,
     )
     config.t0 = t0
     config.save_at = save_at
@@ -116,13 +119,7 @@ def final_state(config, y0=None):
     config.save_at = SaveAt(
         t1=True, fn=lambda t, x, args: save_part_of_state(x, S=True)
     )
-    sol, _ = run_simulation(
-        config,
-        save_results=False,
-        load_if_exists=False,
-        return_final_state=True,
-        y0=y0,
-    )
+    sol, _ = run_simulation(config, return_final_state=True, y0=y0)
     return sol.ys[1]
 
 
@@ -134,8 +131,10 @@ def save_V_S(t, x, args):
 def find_pulse_step(key, y0, dt) -> int:
     """Pulse step PULSE_LEAD before the highest voltage peak of an unperturbed run, leaving room for the settling
     time and plotted window around it."""
-    config = make_config(key, 0.0, SEARCH_TIME, SaveAt(steps=True, fn=save_V_S))
-    sol, _ = run_simulation(config, save_results=False, load_if_exists=False, y0=y0)
+    config = make_config(
+        key, 0.0, SEARCH_TIME, SaveAt(t0=True, steps=True, fn=save_V_S)
+    )
+    sol, _ = run_simulation(config, y0=y0)
     V = np.asarray(sol.ys[0])[
         :, 0
     ]  # Index k: state after step k (index 0: initial state)
@@ -172,18 +171,13 @@ def simulate_offsets(
             key,
             t0,
             t1,
-            SaveAt(steps=True, fn=save_V_S),
+            SaveAt(t0=True, steps=True, fn=save_V_S),
             pulse_step=pulse_step,
             g_offset=g_offset,
         )
         for g_offset in g_offsets
     ]
-    sols, _ = run_batched_simulation(
-        configs,
-        save_results=False,
-        load_if_exists=False,
-        y0s=[start_state] * len(g_offsets),
-    )
+    sols, _ = run_batched_simulation(configs, y0s=[start_state] * len(g_offsets))
     # Index k: state after step start_step + k (index 0: initial state)
     V, S = (np.asarray(leaf)[:, : n_steps + 1] for leaf in sols.ys)
     return {

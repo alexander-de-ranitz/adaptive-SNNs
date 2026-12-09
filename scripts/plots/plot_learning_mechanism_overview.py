@@ -30,7 +30,7 @@ from adaptive_snn.models.environments import SpikeRateEnvironment
 from adaptive_snn.models.networks import Agent, GatedLIFNetwork
 from adaptive_snn.models.reward_prediction import NullRewardPredictor
 from adaptive_snn.solver import solve_ODE
-from adaptive_snn.utils.save_helper import save_part_of_state
+from adaptive_snn.utils.results import save_part_of_state
 
 default_float = jnp.float64 if jax.config.jax_enable_x64 else jnp.float32
 
@@ -134,7 +134,7 @@ def main():
         t1,
         dt,
         init_state,
-        save_at=dfx.SaveAt(steps=True, fn=save_fn),
+        save_at=dfx.SaveAt(t0=True, steps=True, fn=save_fn),
         args=args,
         key=key,
     )

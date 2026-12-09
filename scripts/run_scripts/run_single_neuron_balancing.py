@@ -7,45 +7,52 @@ from diffrax import SaveAt
 from jax import numpy as jnp
 from matplotlib import pyplot as plt
 
-from adaptive_snn.simulation_configs.single_synapse_config import (
-    create_single_synapse_config,
+from adaptive_snn.simulation_configs.single_synapse import (
+    SingleSynapseParams,
+    build_single_synapse_config,
 )
+from adaptive_snn.utils.results import save_results
 from adaptive_snn.utils.runner import run_simulation
 
 
 def main():
-    cfg = create_single_synapse_config(
-        jr.PRNGKey(0), balance=0.01, balance_rate=5.0, noise_floor=1e-9, t1=200
+    cfg = build_single_synapse_config(
+        SingleSynapseParams(
+            balance=0.01, balance_rate=5.0, noise_floor=1e-9, tau_spike_filter=1.0
+        ),
+        t1=200,
+        key=jr.PRNGKey(0),
     )
     cfg.save_file = "results/single_neuron_balancing.npz"
-    cfg.base_network_kwargs["tau_spike_filter"] = 1.0
 
     def save_fn(t, x, args):
-        return (
-            x.agent_state.network_state.charge_in[0],
-            x.agent_state.network_state.charge_out[0],
-            x.agent_state.network_state.filtered_spike_trains[0],
-            x.agent_state.network_state.W[0],
-            x.agent_state.network_state.V[0],
-            x.agent_state.network_state.S[0],
-            x.agent_state.network_state.G[0],
-            x.agent_state.network_state.perturbations[0],
-        )
+        state = x.agent_state.network_state
+        return {
+            "charge_in": state.charge_in[0],
+            "charge_out": state.charge_out[0],
+            "filtered_spike_trains": state.filtered_spike_trains[0],
+            "W": state.W[0],
+            "V": state.V[0],
+            "S": state.S[0],
+            "G": state.G[0],
+            "perturbations": state.perturbations[0],
+        }
 
     cfg.save_at = SaveAt(
         ts=jnp.linspace(cfg.t0, cfg.t1, int(1000 * cfg.t1)), fn=save_fn
     )
-    sol, model = run_simulation(cfg, overwrite=True)
+    sol, _ = run_simulation(cfg)
+    save_results(cfg, sol)
 
     # Plot results
     ts = sol.ts
-    charge_in = sol.ys[0]
-    charge_out = sol.ys[1]
-    filtered_spike_trains = sol.ys[2]
-    weights = sol.ys[3]
-    voltages = sol.ys[4]
-    conductances = sol.ys[6]
-    perturbations = sol.ys[7]
+    charge_in = sol.ys["charge_in"]
+    charge_out = sol.ys["charge_out"]
+    filtered_spike_trains = sol.ys["filtered_spike_trains"]
+    weights = sol.ys["W"]
+    voltages = sol.ys["V"]
+    conductances = sol.ys["G"]
+    perturbations = sol.ys["perturbations"]
 
     print(f"Mean E conductance: {jnp.mean(weights[:, -3] * conductances[:, -3])}")
     print(f"Mean syn. I conductance: {jnp.mean(weights[:, -2] * conductances[:, -2])}")

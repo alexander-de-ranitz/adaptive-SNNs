@@ -50,3 +50,4 @@ results/
 figures/
 matplotlibrc
 .qcg*
+.git_state.json
