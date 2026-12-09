@@ -10,7 +10,12 @@ from jaxtyping import Array
 
 from adaptive_snn.models import SystemState
 from adaptive_snn.models.environments import PendulumEnvironment
-from adaptive_snn.models.networks import EligibilityLIFNetwork, GatedLIFNetwork
+from adaptive_snn.models.networks import (
+    EligibilityLIFNetwork,
+    GatedLIFNetwork,
+    ZeroMeanRPEEligibilityLIFNetwork,
+    ZeroMeanRPEGatedLIFNetwork,
+)
 from adaptive_snn.models.reward_prediction import LinearReadoutCritic
 from adaptive_snn.utils.config import SimulationConfig
 from adaptive_snn.utils.encoding import poisson_grid_encoding
@@ -54,6 +59,9 @@ class PendulumParams:
     centering: bool | None = True
     lr: float = 0.0
     actor_warmup_time: float = 300.0
+    # If given, the actor learns from the RPE minus its running mean with this time constant (s), i.e. a zero-mean RPE.
+    # The critic always learns from the uncentered RPE. None: the actor learns from the uncentered RPE
+    tau_actor_RPE_mean: float | None = None
 
     # Critic
     critic_lr: float = 0.05
@@ -212,11 +220,18 @@ def build_pendulum_config(
         delta_V = jnp.asarray(
             jnp.power(jnp.float64(2), jnp.float64(p.delta_V_exponent))
         )
+    network_kwargs = {"tau_spike_filter": jnp.asarray(p.tau_spike_filter)}
+    if p.tau_actor_RPE_mean is not None:
+        network_cls = {
+            EligibilityLIFNetwork: ZeroMeanRPEEligibilityLIFNetwork,
+            GatedLIFNetwork: ZeroMeanRPEGatedLIFNetwork,
+        }[network_cls]
+        network_kwargs["tau_mean_RPE"] = jnp.asarray(p.tau_actor_RPE_mean)
 
     return SimulationConfig(
         params=params,
         network_cls=network_cls,
-        base_network_kwargs={"tau_spike_filter": jnp.asarray(p.tau_spike_filter)},
+        base_network_kwargs=network_kwargs,
         N_neurons=p.N_neurons,
         N_inputs=N_inputs,
         balance=p.balance,

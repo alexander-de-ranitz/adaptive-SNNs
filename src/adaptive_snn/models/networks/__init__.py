@@ -15,6 +15,10 @@ from adaptive_snn.models.networks.gated_LIF import (
 )
 from adaptive_snn.models.networks.network_handler import NetworkHandler
 from adaptive_snn.models.networks.vanilla_LIF import LIFNetwork
+from adaptive_snn.models.networks.zero_mean_RPE import (
+    ZeroMeanRPEEligibilityLIFNetwork,
+    ZeroMeanRPEGatedLIFNetwork,
+)
 
 __all__ = [
     "Agent",
@@ -29,4 +33,6 @@ __all__ = [
     "GatedLIFNetwork",
     "SynapseCenteredGatedLIFNetwork",
     "NetworkHandler",
+    "ZeroMeanRPEEligibilityLIFNetwork",
+    "ZeroMeanRPEGatedLIFNetwork",
 ]
