@@ -134,7 +134,7 @@ def main():
         t1,
         dt,
         init_state,
-        save_at=dfx.SaveAt(steps=True, fn=save_fn),
+        save_at=dfx.SaveAt(t0=True, steps=True, fn=save_fn),
         args=args,
         key=key,
     )

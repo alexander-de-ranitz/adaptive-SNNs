@@ -137,7 +137,9 @@ def save_V_S(t, x, args):
 def find_pulse_step(key, y0, dt) -> int:
     """Pulse step PULSE_LEAD before the highest voltage peak of an unperturbed run, leaving room for the settling
     time and plotted window around it."""
-    config = make_config(key, 0.0, SEARCH_TIME, SaveAt(steps=True, fn=save_V_S))
+    config = make_config(
+        key, 0.0, SEARCH_TIME, SaveAt(t0=True, steps=True, fn=save_V_S)
+    )
     sol, _ = run_simulation(config, save_results=False, load_if_exists=False, y0=y0)
     V = np.asarray(sol.ys[0])[
         :, 0
@@ -175,7 +177,7 @@ def simulate_offsets(
             key,
             t0,
             t1,
-            SaveAt(steps=True, fn=save_V_S),
+            SaveAt(t0=True, steps=True, fn=save_V_S),
             pulse_step=pulse_step,
             g_offset=g_offset,
         )

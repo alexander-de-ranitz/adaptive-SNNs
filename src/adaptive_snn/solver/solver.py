@@ -69,7 +69,12 @@ def solve_ODE(
     args = {**DEFAULT_ARGS, **(args or {})}
 
     # Compute number of steps and save indices/times based on save_at
-    n_steps = jnp.ceil((t1 - t0) / dt0).astype(int)
+    n_steps_flt = (t1 - t0) / dt0
+    # If n_steps_flt is very close to an integer, round down to avoid floating point issues
+    if n_steps_flt - jnp.floor(n_steps_flt) < 1e-6:
+        n_steps = jnp.floor(n_steps_flt).astype(int)
+    else:
+        n_steps = jnp.ceil(n_steps_flt).astype(int)
     save_indices, save_times = compute_save_indices(save_at, t0, t1, dt0, n_steps)
     n_saves = save_indices.shape[0]
 
@@ -304,24 +309,30 @@ def compute_save_indices(save_at: SaveAt, t0, t1, dt, nsteps) -> tuple[Array, Ar
             raise ValueError(
                 "Both steps=True and ts specified in save_at.subs; only one of these can be used."
             )
-        save_indices = jnp.arange(
-            0, nsteps + 1
-        )  # We add 1, since we might save the initial state, and then after each step
-        save_times = jnp.unique(jnp.clip(t0 + save_indices * dt, t0, t1))
-        return save_indices, save_times
+
+        save_indices = jnp.arange(1, nsteps + 1)
+        save_times = jnp.clip(t0 + save_indices * dt, t0, t1)
     else:
         if save_at.subs.ts is not None:
-            save_times = jnp.unique(jnp.clip(save_at.subs.ts, t0, t1))
-            save_indices = jnp.rint((save_times - t0) / dt)
+            save_indices = jnp.unique(jnp.rint((save_at.subs.ts - t0) / dt).astype(int))
+            if jnp.any(save_indices < 0) or jnp.any(save_indices > nsteps):
+                raise ValueError(
+                    "Some save_at.subs.ts values are outside the simulation interval [t0, t1]."
+                )
+            if len(save_indices) < len(save_at.subs.ts):
+                raise ValueError(
+                    "Some save_at.subs.ts values are too close together to be resolved with the given dt."
+                )
+            save_times = jnp.clip(t0 + save_indices * dt, t0, t1)
         else:
             save_indices = jnp.array([], dtype=int)
             save_times = jnp.array([], dtype=default_float)
-        if save_at.subs.t0:
-            if save_indices.size == 0 or save_indices[0] != 0:
-                save_indices = jnp.insert(save_indices, 0, 0)
-                save_times = jnp.insert(save_times, 0, t0)
-        if save_at.subs.t1:
-            if save_indices.size == 0 or save_indices[-1] != nsteps:
-                save_indices = jnp.append(save_indices, nsteps)
-                save_times = jnp.append(save_times, t1)
-        return save_indices, save_times
+    if save_at.subs.t0:
+        if save_indices.size == 0 or save_indices[0] != 0:
+            save_indices = jnp.insert(save_indices, 0, 0)
+            save_times = jnp.insert(save_times, 0, t0)
+    if save_at.subs.t1:
+        if save_indices.size == 0 or save_indices[-1] != nsteps:
+            save_indices = jnp.append(save_indices, nsteps)
+            save_times = jnp.append(save_times, t1)
+    return save_indices, save_times

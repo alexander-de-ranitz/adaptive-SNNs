@@ -141,7 +141,7 @@ def run_sim(id, key):
         ].squeeze()  # Eligibility for the synapse from input 2 to neuron 0
         return (pre_synaptic_spikes, post_synaptic_spikes, eligibility)
 
-    save_at = SaveAt(steps=True, fn=lambda t, x, args: save_fn(t, x, args))
+    save_at = SaveAt(t0=True, steps=True, fn=lambda t, x, args: save_fn(t, x, args))
 
     config.save_at = save_at
 

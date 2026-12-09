@@ -57,6 +57,7 @@ def plot_noise_level_STA():
 
 def plot_STA_voltage_trace():
     save_at = SaveAt(
+        t0=True,
         steps=True,
         fn=lambda t, x, args: save_part_of_state(
             x,
@@ -126,6 +127,7 @@ def plot_STA_voltage_trace():
 
 def plot_perturbation_by_voltage():
     save_at = SaveAt(
+        t0=True,
         steps=True,
         fn=lambda t, x, args: save_part_of_state(
             x,
