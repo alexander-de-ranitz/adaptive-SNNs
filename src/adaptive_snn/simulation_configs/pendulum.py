@@ -48,7 +48,7 @@ class PendulumParams:
 
     # Exploration noise and learning rule
     noise: bool = True
-    noise_floor: float = 5e-9
+    noise_floor: float = 20e-9
     # Learning rule: the gated rule ("GatedLIFNetwork") or the ungated rule ("EligibilityLIFNetwork")
     network: str = "GatedLIFNetwork"
     # Gating steepness delta_V = 2^delta_V_exponent of the gated rule; inf gives the spike-gated rule. None for the

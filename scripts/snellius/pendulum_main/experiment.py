@@ -33,15 +33,6 @@ GATED_LRS = {
     jnp.inf: 125,  # 250 unstable, 176 stable
 }
 
-# lr_map_lower_noise = {
-#     None: 707,  # 707 stable
-#     -9: 707,  #
-#     -11: 707,  # 1000 unstable, 707 stable
-#     -13: 1000,  #
-#     jnp.inf: 125,  # 250 unstable, 176 stable
-# }
-
-
 BASE = PendulumParams()
 
 
