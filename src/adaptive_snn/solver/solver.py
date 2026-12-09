@@ -4,7 +4,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import jax.random as jr
-from diffrax import RESULTS, Euler, SaveAt, Solution, SubSaveAt
+from diffrax import RESULTS, AbstractSolver, SaveAt, Solution, SubSaveAt
 from jaxtyping import Array, PyTree
 
 jax.config.update(
@@ -29,7 +29,7 @@ DEFAULT_ARGS = {
 
 def solve_ODE(
     model,
-    solver: Euler,
+    solver: AbstractSolver,
     t0: float,
     t1: float,
     dt0: float,
@@ -40,21 +40,20 @@ def solve_ODE(
     key: jr.PRNGKey = jr.PRNGKey(0),
 ):
     """
-    Fixed-step Euler simulation of a (noisy) SNN model with selective state saving.
+    Fixed-step simulation of a (noisy) SNN model with selective state saving.
 
-    Given a model, a solver, an initial state, and a time interval, simulates the model
-    from `t0` to `t1` using fixed step size `dt0`. The state is saved as specified in SaveAt (see https://docs.kidger.site/diffrax/api/saveat/).
-    Note that this solver might not interpret the SaveAt object indentically to diffrax. In particular, only a single SubSaveAt is currently supported in save_at.subs.
-    Furthermore, the function `fn` in SaveAt is assumed to produce an output shape that is constant over time, i.e., the output shape does not depend on `t` or `y`.
+    Simulates the model from `t0` to `t1` with fixed step size `dt0`, saving the state as specified in save_at (see
+    compute_save_indices). Only a single SubSaveAt is supported in save_at.subs, and its `fn` must produce an output
+    shape that is constant over time, i.e., does not depend on `t` or `y`.
 
     Notes:
-      - Final interval may be shorter than `dt0` if (t1 - t0) is not an integer multiple of dt0.
+      - The final step is shorter than `dt0` if (t1 - t0) is not an integer multiple of dt0.
 
     Args:
         model: Provides `terms(key)` and `update(t, y, args)`.
         solver: A diffrax solver implementing `.step(...)`.
         t0, t1: Simulation interval.
-        dt0: Nominal step size.
+        dt0: Step size.
         y0: Initial PyTree state.
         save_at: SaveAt object specifying when to save states.
         return_final_state: If True, returns the final state of the simulation in addition to the saved states.
@@ -67,6 +66,9 @@ def solve_ODE(
     """
     # Args are the default args, overridden by any user-provided args
     args = {**DEFAULT_ARGS, **(args or {})}
+
+    # Use array types to avoid recompilation for simulations with multiple chunks
+    t0, t1, dt0 = (jnp.asarray(x, dtype=jnp.float64) for x in (t0, t1, dt0))
 
     # Compute number of steps and save indices/times based on save_at
     n_steps_flt = (t1 - t0) / dt0
@@ -87,7 +89,7 @@ def solve_ODE(
 
     terms = model.terms(key)
 
-    y_final, ys = run_simulation(
+    y_final, ys = _integrate(
         t0, t1, n_steps, dt0, y0, ys, save_indices, save_fn, terms, args, model, solver
     )
 
@@ -151,7 +153,7 @@ def stack_pytrees(pytrees):
 
 def solve_ODE_batched(
     models,
-    solver: Euler,
+    solver: AbstractSolver,
     t0: float,
     t1: float,
     dt0: float,
@@ -204,9 +206,8 @@ def solve_ODE_batched(
     return run_in_parallel(stacked_models, stacked_y0s, stacked_keys, stacked_args)
 
 
-@eqx.filter_jit
-def save_state(args, save_fn, carry, t):
-    """Helper to save the state at the specified index."""
+def _save_state(args, save_fn, carry, t):
+    """Save the state at the current save index."""
     y, ys, save_index = carry
     ys = jax.tree_util.tree_map(
         lambda arr, v: arr.at[save_index].set(v), ys, save_fn(t, y, args)
@@ -214,8 +215,7 @@ def save_state(args, save_fn, carry, t):
     return (y, ys, save_index + 1)
 
 
-@eqx.filter_jit
-def step(i, carry, t0, t1, dt, solver, terms, args, save_indices, model, save_fn):
+def _step(i, carry, t0, t1, dt, solver, terms, args, save_indices, model, save_fn):
     """Inner loop of the simulation. Takes one step and saves if needed."""
     y, ys, save_index = carry
 
@@ -237,7 +237,7 @@ def step(i, carry, t0, t1, dt, solver, terms, args, save_indices, model, save_fn
         and save_indices[save_index]
         == i
         + 1,  # Check if we need to save at this step (+1 because this is after the step)
-        lambda c: save_state(args=args, save_fn=save_fn, carry=c, t=t_end),
+        lambda c: _save_state(args=args, save_fn=save_fn, carry=c, t=t_end),
         lambda c: c,
         (y, ys, save_index),
     )
@@ -245,15 +245,15 @@ def step(i, carry, t0, t1, dt, solver, terms, args, save_indices, model, save_fn
     return (y, ys, save_index)
 
 
-@eqx.filter_jit()
-def run_simulation(
+@eqx.filter_jit
+def _integrate(
     t0, t1, n_steps, dt0, y0, ys, save_indices, save_fn, terms, args, model, solver
 ):
     """Runs the simulation loop."""
 
     # Partially apply all fixed arguments to the step function
     step_partial = partial(
-        step,
+        _step,
         t0=t0,
         t1=t1,
         dt=dt0,
@@ -269,7 +269,7 @@ def run_simulation(
     y0, ys, save_index = jax.lax.cond(
         save_indices.size > 0
         and save_indices[0] == 0,  # Check if we need to save at the initial time
-        lambda c: save_state(args=args, save_fn=save_fn, carry=c, t=t0),
+        lambda c: _save_state(args=args, save_fn=save_fn, carry=c, t=t0),
         lambda c: c,
         (y0, ys, 0),
     )
@@ -285,10 +285,10 @@ def run_simulation(
 def compute_save_indices(save_at: SaveAt, t0, t1, dt, nsteps) -> tuple[Array, Array]:
     """Computes the indices at which to save the state, based on the SaveAt object.
 
-    Setting t0=True or t1=True will always include the initial and final times. Setting steps=True
-    will save every step. Setting ts to an array of times will cause the state to be saved at the closest available timepoint to the desired save time.
-
-    Note that the way SaveAt is interpreted here may differ from how diffrax interprets it.
+    Index k is the state after k steps (index 0: the initial state). As in diffrax, t0=True saves the initial state,
+    t1=True the final state and steps=True the state after every step (including the last, so t1 is then redundant).
+    The states for ts are saved at the nearest step: ts must lie within [t0, t1] and be at least dt apart. The returned
+    save times are the times of the saved steps, which may differ from ts by up to dt / 2.
 
     Args:
         save_at: SaveAt object specifying when to save states.
@@ -302,7 +302,7 @@ def compute_save_indices(save_at: SaveAt, t0, t1, dt, nsteps) -> tuple[Array, Ar
     """
     if not isinstance(save_at.subs, SubSaveAt):
         raise NotImplementedError(
-            "simulate_noisy_SNN currently only supports a single SubSaveAt in save_at.subs."
+            "Only a single SubSaveAt is supported in save_at.subs."
         )
     if save_at.subs.steps:
         if save_at.subs.ts is not None:

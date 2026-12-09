@@ -1,93 +1,18 @@
-import os
-
-import jax
-from jaxtyping import PyTree
-
-jax.config.update("jax_enable_x64", True)
-from pathlib import Path
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 
 import diffrax as dfx
+import jax
 import jax.random as jr
-import numpy as np
+from diffrax import SaveAt
 from jax import numpy as jnp
+from jaxtyping import PyTree
 
 from adaptive_snn.models import AgentEnvSystem
-from adaptive_snn.solver import solve_ODE, solve_ODE_batched
+from adaptive_snn.solver import solve_ODE, solve_ODE_batched, stack_pytrees
 from adaptive_snn.utils.config import SimulationConfig
 
-
-def _serialize_pytree(tree, downcast_to_float32: bool = True):
-    leaves, treedef = jax.tree.flatten(tree)
-    # Downcast float64 arrays to float32 to save space, if specified
-    leaves = [
-        (
-            lambda arr: arr.astype(np.float32)
-            if arr.dtype.kind == "f" and arr.itemsize > 4 and downcast_to_float32
-            else arr
-        )(np.asarray(jax.device_get(leaf)))
-        for leaf in leaves
-    ]
-
-    # Since our pytrees can contain arrays of different shapes and sizes, we can't stack them into a single array.
-    # instead, we store it as an object array
-    # np tries to be smart and convert it to a regular array but this fails, so we manually create an object array and fill it
-    leaves_array = np.empty(len(leaves), dtype=object)
-    leaves_array[:] = leaves
-    treedef_array = np.empty(1, dtype=object)
-    treedef_array[0] = treedef
-    return leaves_array, treedef_array
-
-
-def _deserialize_pytree(leaves_array: np.ndarray, treedef_array: np.ndarray):
-    leaves = list(leaves_array)
-    treedef = treedef_array.item()
-    return jax.tree.unflatten(treedef, leaves)
-
-
-def load_final_state(path):
-    """Load the final state stored alongside a named_result save, if present.
-
-    Returns the deserialized final-state pytree when the if available else None
-    """
-    with np.load(path, allow_pickle=True) as data:
-        if "final_state" not in data:
-            return None
-        return _deserialize_pytree(data["final_state"], data["final_state_tree_def"])
-
-
-def _load_existing_solution(save_file: str) -> tuple[dfx.Solution, AgentEnvSystem]:
-    data = np.load(save_file, allow_pickle=True)
-
-    # For backward compatibility
-    if "sol" in data:
-        sol = data["sol"].item()
-        model = data["model"].item() if "model" in data else None
-        return sol, model
-
-    # Load data and reconstruct the solution object
-    ys = _deserialize_pytree(data["ys"], data["ys_tree_def"])
-    ts = _deserialize_pytree(data["ts"], data["ts_tree_def"])
-    sol = dfx.Solution(
-        ys=ys,
-        ts=ts,
-        t0=ts[0],
-        t1=ts[-1],
-        interpolation=None,
-        stats=None,
-        result=dfx.RESULTS.successful,
-        solver_state=None,
-        controller_state=None,
-        made_jump=False,
-        event_mask=None,
-    )
-
-    # Load the model if it was saved, otherwise return None
-    if "model" in data:
-        model = data["model"].item()
-    else:
-        model = None
-
-    return sol, model
+jax.config.update("jax_enable_x64", True)
 
 
 def setup_simulation(
@@ -175,243 +100,182 @@ def setup_simulation(
         "RPE_fn",
         "tau_charge",
     ):
-        value = getattr(config, field_name, None)
+        value = getattr(config, field_name)
         if value is not None:
             args[field_name] = value
 
     return model, args, simulation_key
 
 
-def run_simulation(
-    config: SimulationConfig,
-    save_results: bool = True,
-    overwrite: bool = False,
-    load_if_exists: bool = True,
-    save_model: bool = False,
-    named_result: bool = False,
-    return_final_state: bool = False,
-    downcast_to_float32: bool = True,
-    y0: PyTree | None = None,
-):
-    """Run a simulation and optionally reuse or overwrite saved results.
-
-    Behavior when a save file exists:
-    - overwrite=False, load_if_exists=True: load and return saved solution.
-    - overwrite=False, load_if_exists=False: raise FileExistsError.
-    - overwrite=True: run simulation and replace stored result.
+def restore_state(model: AgentEnvSystem, state: PyTree) -> PyTree:
+    """A state (e.g. from load_final_state, or the final state of an earlier simulation) on the pytree structure and
+    dtypes of model.initial. Saved states are downcast to float32 and carry stale pytree metadata; without restoring,
+    simulating from them fails ("cond branch outputs must have the same pytree structure").
     """
-    save_file = config.normalized_save_file()
-    save_path = Path(save_file)
-
-    if save_results and save_path.exists() and not overwrite:
-        if named_result:
-            raise NotImplementedError(
-                "run_simulation(named_result=True) does not support reloading an existing "
-                "result file; pass overwrite=True, or load it yourself with "
-                "adaptive_snn.utils.save_helper.load_named_result / "
-                "adaptive_snn.utils.runner.load_final_state."
-            )
-        if load_if_exists:
-            print(f"Loading existing result from {save_file}")
-            return _load_existing_solution(save_file)
-        raise FileExistsError(
-            f"Result file already exists at {save_file}. "
-            "Use overwrite=True to rerun or load_if_exists=True to load it."
+    template = model.initial
+    leaves, template_leaves = jax.tree.leaves(state), jax.tree.leaves(template)
+    if len(leaves) != len(template_leaves):
+        raise ValueError(
+            f"State has {len(leaves)} leaves, but the model's state has {len(template_leaves)}"
         )
 
-    if save_results:
-        config.ensure_output_directory()
-        config.print_to_file()
+    def cast(leaf, like):
+        if getattr(leaf, "dtype", None) == like.dtype:
+            return jnp.asarray(leaf)
+        # Convert directly to the target dtype: converting a float32 jax array would flush its denormals to zero
+        return jnp.asarray(leaf, dtype=like.dtype)
 
-    model, args, simulation_key = setup_simulation(config)
-    if y0 is None:
-        y0 = model.initial
-    else:
-        # Due to stale metadata in the saved state,
-        # we need to reconstruct the pytree structure
-        # of y0 to match the model's initial state.
-        # Otherwise, we get :
-        # "TypeError: cond branch outputs must have the same pytree structure, but they differ"
-        y0 = jax.tree_util.tree_unflatten(
-            jax.tree_util.tree_structure(model.initial), jax.tree_util.tree_leaves(y0)
-        )
-
-    solver = dfx.EulerHeun()
-
-    sol = solve_ODE(
-        model,
-        solver,
-        config.t0,
-        config.t1,
-        config.dt,
-        y0,
-        save_at=config.save_at,
-        args=args,
-        return_final_state=return_final_state,
-        key=simulation_key,
+    return jax.tree.unflatten(
+        jax.tree.structure(template), list(map(cast, leaves, template_leaves))
     )
 
-    if save_results and named_result:
-        from adaptive_snn.utils.save_helper import save_named_result
 
-        if save_model:
-            raise ValueError(
-                "save_model=True is not supported with named_result=True (the "
-                "named-array format is class-independent by design)."
-            )
-        if return_final_state:
-            record, final_state = sol.ys
-            fs_vals, fs_tree = _serialize_pytree(
-                final_state, downcast_to_float32=downcast_to_float32
-            )
-            extra = {"final_state": fs_vals, "final_state_tree_def": fs_tree}
-        else:
-            record, extra = sol.ys, {}
-        save_named_result(
-            save_file,
-            record,
-            downcast_to_float32=downcast_to_float32,
-            ts=np.asarray(jax.device_get(sol.ts)),
-            **extra,
-        )
-    elif save_results:
-        ys_values, ys_tree_def = _serialize_pytree(
-            sol.ys, downcast_to_float32=downcast_to_float32
-        )
-        ts_values, ts_tree_def = _serialize_pytree(
-            sol.ts, downcast_to_float32=downcast_to_float32
-        )
-        if save_model:
-            np.savez(
-                save_file,
-                ys=ys_values,
-                ys_tree_def=ys_tree_def,
-                ts=ts_values,
-                ts_tree_def=ts_tree_def,
-                model=model,
-            )
-        else:
-            np.savez(
-                save_file,
-                ys=ys_values,
-                ys_tree_def=ys_tree_def,
-                ts=ts_values,
-                ts_tree_def=ts_tree_def,
-            )
+@dataclass
+class _Simulation:
+    """The simulation of a config, or of a list of configs in one batch (stacked along a leading batch dimension), from
+    its current state y."""
 
+    model: AgentEnvSystem
+    args: dict
+    key: jax.Array
+    y: PyTree
+    dt: float
+    batched: bool
+
+    def solve(self, t0, t1, save_at: SaveAt, return_final_state: bool):
+        solver = dfx.EulerHeun()
+        if self.batched:
+            return solve_ODE_batched(
+                models=self.model,
+                solver=solver,
+                t0=t0,
+                t1=t1,
+                dt0=self.dt,
+                y0s=self.y,
+                save_at=save_at,
+                return_final_state=return_final_state,
+                args=self.args,
+                keys=self.key,
+            )
+        return solve_ODE(
+            self.model,
+            solver,
+            t0,
+            t1,
+            self.dt,
+            self.y,
+            save_at=save_at,
+            return_final_state=return_final_state,
+            args=self.args,
+            key=self.key,
+        )
+
+
+def _prepare(
+    configs: SimulationConfig | list[SimulationConfig],
+    y0s: PyTree | list[PyTree] | None,
+) -> tuple[_Simulation, AgentEnvSystem | list[AgentEnvSystem]]:
+    """Set up the simulation of a config (with initial state y0s), or of a list of configs in one batch (with a list of
+    initial states y0s). Returns the simulation and the (list of) model(s)."""
+    batched = isinstance(configs, (list, tuple))
+    config_list = list(configs) if batched else [configs]
+    dt = config_list[0].dt
+    assert all(config.dt == dt for config in config_list), (
+        "All configs must have the same dt"
+    )
+
+    models, args, keys = map(
+        list, zip(*(setup_simulation(config) for config in config_list))
+    )
+    if y0s is None:
+        ys = [model.initial for model in models]
+    else:
+        ys = [
+            restore_state(model, y0)
+            for model, y0 in zip(models, y0s if batched else [y0s])
+        ]
+    if batched:
+        # Stacked once: re-stacking the models, args and states every chunk (simulate_in_chunks) makes the host memory
+        # grow steadily
+        simulation = _Simulation(
+            stack_pytrees(models),
+            stack_pytrees(args),
+            jnp.stack(keys),
+            stack_pytrees(ys),
+            dt,
+            batched,
+        )
+        return simulation, models
+    return _Simulation(models[0], args[0], keys[0], ys[0], dt, batched), models[0]
+
+
+def run_simulation(
+    config: SimulationConfig,
+    y0: PyTree | None = None,
+    return_final_state: bool = False,
+) -> tuple[dfx.Solution, AgentEnvSystem]:
+    """Simulate a config from y0 (e.g. from load_final_state; by default the model's initial state).
+
+    Returns the solution and the model. With return_final_state, sol.ys = (saved states, final state). To save the
+    result, see results.save_results.
+    """
+    simulation, model = _prepare(config, y0)
+    sol = simulation.solve(config.t0, config.t1, config.save_at, return_final_state)
     return sol, model
 
 
 def run_batched_simulation(
     configs: list[SimulationConfig],
-    save_results: bool = True,
-    overwrite: bool = False,
-    load_if_exists: bool = True,
-    save_model: bool = False,
-    named_result: bool = False,
-    return_final_state: bool = False,
-    downcast_to_float32: bool = True,
     y0s: list[PyTree] | None = None,
-):
-    """Run multiple simulations in parallel based on a list of configs.
+    return_final_state: bool = False,
+) -> tuple[dfx.Solution, list[AgentEnvSystem]]:
+    """Simulate a list of configs in one batch, from the states y0s (by default the models' initial states).
 
-    Only array values in the simulations' 'args' dict are correctly batched over all simulations.
-    For non-array values (e.g. lambdas), the same value is used for all simulations, taken from the first config.
-    For floating point values that differ per simulation (e.g. most hyperparameters), be sure to wrap them in jnp.asarray() to ensure they are treated as arrays and batched correctly.
-    All configs must result in identically shaped states and time arrays for the batched simulation to work.
+    The solution carries a leading batch dimension; see run_simulation for the rest.
+
+    Only array values in the simulations' args are batched. Non-array values (e.g. callables) are taken from the first
+    config, so values that differ per simulation (e.g. most hyperparameters) must be arrays (jnp.asarray). All configs
+    must give identically shaped states, and have the same time interval and SaveAt.
     """
     assert all(
-        config.t0 == configs[0].t0
-        and config.t1 == configs[0].t1
-        and config.dt == configs[0].dt
-        for config in configs
-    ), "All configs must have the same time parameters for batched simulation."
-
-    models, args_list, keys = zip(*(setup_simulation(config) for config in configs))
-    if y0s is None:
-        y0s = [model.initial for model in models]
-    else:
-        # Due to stale metadata in the saved state,
-        # we need to reconstruct the pytree structure
-        # of each y0 to match its model's initial state.
-        # Otherwise, we get :
-        # "TypeError: cond branch outputs must have the same pytree structure, but they differ"
-        y0s = [
-            jax.tree_util.tree_unflatten(
-                jax.tree_util.tree_structure(model.initial),
-                jax.tree_util.tree_leaves(y0),
-            )
-            for model, y0 in zip(models, y0s)
-        ]
-
-    solver = dfx.EulerHeun()
-    sols = solve_ODE_batched(
-        models=models,
-        solver=solver,
-        t0=configs[0].t0,
-        t1=configs[0].t1,
-        dt0=configs[0].dt,
-        y0s=y0s,
-        save_at=configs[0].save_at,
-        args=args_list,
-        return_final_state=return_final_state,
-        keys=keys,
+        config.t0 == configs[0].t0 and config.t1 == configs[0].t1 for config in configs
+    ), "All configs must have the same time interval for batched simulation."
+    simulation, models = _prepare(configs, y0s)
+    sols = simulation.solve(
+        configs[0].t0, configs[0].t1, configs[0].save_at, return_final_state
     )
-
-    if save_results:
-        for i, config in enumerate(configs):
-            os.makedirs(Path(config.save_file).parent, exist_ok=True)
-            config.print_to_file()
-            ys_i = jax.tree.map(lambda arr: arr[i], sols.ys)
-            ts_i = sols.ts[i]
-            if named_result:
-                from adaptive_snn.utils.save_helper import save_named_result
-
-                if save_model:
-                    raise ValueError(
-                        "save_model=True is not supported with named_result=True "
-                        "(the named-array format is class-independent by design)."
-                    )
-                if return_final_state:
-                    record, final_state = ys_i
-                    fs_vals, fs_tree = _serialize_pytree(
-                        final_state, downcast_to_float32=downcast_to_float32
-                    )
-                    extra = {
-                        "final_state": fs_vals,
-                        "final_state_tree_def": fs_tree,
-                    }
-                else:
-                    record, extra = ys_i, {}
-                save_named_result(
-                    config.save_file,
-                    record,
-                    downcast_to_float32=downcast_to_float32,
-                    ts=np.asarray(jax.device_get(ts_i)),
-                    **extra,
-                )
-                continue
-            ys_values, ys_tree_def = _serialize_pytree(
-                ys_i, downcast_to_float32=downcast_to_float32
-            )
-            ts_values, ts_tree_def = _serialize_pytree(
-                ts_i, downcast_to_float32=downcast_to_float32
-            )
-            if save_model:
-                np.savez(
-                    config.save_file,
-                    ys=ys_values,
-                    ys_tree_def=ys_tree_def,
-                    ts=ts_values,
-                    ts_tree_def=ts_tree_def,
-                    model=models[i],
-                )
-            else:
-                np.savez(
-                    config.save_file,
-                    ys=ys_values,
-                    ys_tree_def=ys_tree_def,
-                    ts=ts_values,
-                    ts_tree_def=ts_tree_def,
-                )
     return sols, models
+
+
+def simulate_in_chunks(
+    configs: SimulationConfig | list[SimulationConfig],
+    chunk_times,
+    make_save_at: Callable[[float, float], SaveAt],
+    y0s: PyTree | list[PyTree] | None = None,
+) -> Iterator[tuple[int, dfx.Solution]]:
+    """Simulate from chunk_times[0] to chunk_times[-1] in chunks, yielding (chunk index, solution) after every chunk.
+
+    The simulation is set up once, and the final state of every chunk is the initial state of the next. A list of
+    configs is simulated in one batch (see run_batched_simulation), and its solutions carry a leading batch dimension.
+
+    Args:
+        configs: A config, or a list of configs to simulate in one batch.
+        chunk_times: Boundaries of the chunks, e.g. (0.0, 1000.0, 2000.0).
+        make_save_at: Returns the SaveAt of the chunk from t0 to t1 (floats).
+        y0s: Initial state (a list of states for a list of configs), e.g. from load_final_state. By default, the
+            models' initial states.
+
+    Yields:
+        (chunk, sol), where sol.ys = (saved states, final state). Before every chunk, the t0, t1 and save_at of the
+        configs are set to those of the chunk, such that the info files written for the chunk describe it.
+    """
+    config_list = list(configs) if isinstance(configs, (list, tuple)) else [configs]
+    simulation, _ = _prepare(configs, y0s)
+    for chunk, (t0, t1) in enumerate(zip(chunk_times[:-1], chunk_times[1:])):
+        t0, t1 = float(t0), float(t1)
+        save_at = make_save_at(t0, t1)
+        for config in config_list:
+            config.t0, config.t1, config.save_at = t0, t1, save_at
+        sol = simulation.solve(t0, t1, save_at, return_final_state=True)
+        simulation.y = sol.ys[1]
+        yield chunk, sol
