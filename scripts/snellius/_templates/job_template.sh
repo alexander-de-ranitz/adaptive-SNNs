@@ -4,6 +4,8 @@
 #
 # The arguments of job.sh (e.g. sbatch job.sh delta_V_-11_, see submit_gpu.sh) are regular expressions that select the
 # variants to run: they are passed on to LAUNCH_SCRIPT as --variants (see launch.py). Without arguments, all variants run.
+# If the first argument is --smoke, LAUNCH_SCRIPT is passed --smoke (a short test run of every variant), and the results
+# directory is prefixed with smoke_.
 #
 # All output is written straight to $REPO_DIR/results/<RESULT_PREFIX>_<start time>, so the
 # results and logs saved before a job is killed (e.g. by the time limit) are kept.
@@ -23,9 +25,24 @@ set -uo pipefail
 
 REPO_DIR="${REPO_DIR:-$HOME/adaptive_SNNs}"
 RESULT_PREFIX="${RESULT_PREFIX:-$JOB_NAME}"
+
+# The arguments of job.sh: this file is sourced, so "$@" are the arguments of job.sh
+smoke_args=()
+if [[ "${1:-}" == "--smoke" ]]; then
+    smoke_args=(--smoke)
+    RESULT_PREFIX="smoke_$RESULT_PREFIX"
+    shift
+fi
+variant_args=()
+if [[ $# -gt 0 ]]; then
+    variant_args=(--variants "$@")
+fi
+
 OUTPUT_DIR="$REPO_DIR/results/${RESULT_PREFIX}_$(date +%Y%m%d_%H%M%S)"
 
 echo "Starting job $JOB_NAME on $(hostname) at $(date +%Y%m%d_%H%M%S)"
+echo "Smoke test: $([[ ${#smoke_args[@]} -gt 0 ]] && echo yes || echo no)"
+echo "Variant patterns: ${*:-(all variants)}"
 echo "Output directory: $OUTPUT_DIR"
 echo "Loading modules..."
 source "$REPO_DIR/scripts/snellius/_templates/env.sh"
@@ -45,14 +62,7 @@ if [[ "$JAX_PLATFORM" == "cuda" && -z "${CUDA_VISIBLE_DEVICES:-}" ]]; then
 fi
 echo "CUDA_VISIBLE_DEVICES: ${CUDA_VISIBLE_DEVICES:-}"
 
-# The arguments of job.sh: this file is sourced, so "$@" are the arguments of job.sh
-variant_args=()
-if [[ $# -gt 0 ]]; then
-    variant_args=(--variants "$@")
-fi
-echo "Variant patterns: ${*:-(all variants)}"
-
 echo "Running simulations at $(date)..."
 # LAUNCH_ARGS is word-split on purpose, so it can hold several arguments
-python -u "$REPO_DIR/$LAUNCH_SCRIPT" --output_dir "$OUTPUT_DIR" ${LAUNCH_ARGS:-} "${variant_args[@]}"
+python -u "$REPO_DIR/$LAUNCH_SCRIPT" --output_dir "$OUTPUT_DIR" ${LAUNCH_ARGS:-} "${smoke_args[@]}" "${variant_args[@]}"
 echo "Simulations completed at $(date)."

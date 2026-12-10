@@ -1,19 +1,33 @@
 #!/bin/bash
-# Submits the job.sh of a GPU experiment (one GPU per variant, see launch.py --gpu) with one GPU per variants,
-# overriding the --gpus and --ntasks of its #SBATCH header:
+# Submits the job.sh of a GPU experiment (one GPU per variant, see launch.py --gpu) with one GPU per variant, overriding
+# the --gpus and --ntasks of its #SBATCH header:
 #
-#     scripts/snellius/_templates/submit_gpu.sh <path to job.sh> [<regex> ...]
+#     scripts/snellius/_templates/submit_gpu.sh [--smoke] <path to job.sh> [<regex> ...]
 #
 # Only the variants whose name contains a match of one of the regular expressions are run (all variants if none are
 # given), e.g. delta_V_-11_ for the gated rule with delta_V = 2^-11. The experiment is the experiment.py next to job.sh.
 # Every variant gets --num_cores (from the LAUNCH_ARGS of job.sh) tasks.
+#
+# --smoke submits a short test of the full pipeline instead (100 neurons, 2 seeds, 0.8 s, see run.py --smoke), with a
+# time limit of SMOKE_TIME_LIMIT minutes, results in results/smoke_<JOB_NAME>_<time>, and the job name smoke_<experiment>
+# (so that the scancel of job.sh does not cancel the pending real job).
 
 set -euo pipefail
 
 MAX_GPUS_PER_NODE=4  # gpu_h100 nodes
+SMOKE_TIME_LIMIT=20  # minutes
 
+SMOKE=false
+if [[ "${1:-}" == "--smoke" ]]; then
+    SMOKE=true
+    shift
+fi
 if [[ $# -lt 1 ]]; then
-    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+    echo "Usage: $0 [--smoke] <path to job.sh> [<regex> ...]" >&2
+    exit 1
+fi
+if [[ ! -f "$1" ]]; then
+    echo "No such job script: $1" >&2
     exit 1
 fi
 JOB_SCRIPT="$(realpath "$1")"
@@ -25,11 +39,16 @@ if [[ ! -f "$EXPERIMENT_DIR/experiment.py" ]]; then
     echo "No experiment.py next to $JOB_SCRIPT" >&2
     exit 1
 fi
-EXPERIMENT="$(realpath --relative-to="$REPO_DIR" "$EXPERIMENT_DIR" | tr / .).experiment"
+EXPERIMENT_PATH="$(realpath --relative-to="$REPO_DIR" "$EXPERIMENT_DIR")"
+EXPERIMENT="$(tr / . <<< "$EXPERIMENT_PATH").experiment"
 
 LAUNCH_ARGS_LINE="$(grep -E '^export LAUNCH_ARGS=' "$JOB_SCRIPT" || true)"
 if ! grep -qE -- '--gpu( |"|$)' <<< "$LAUNCH_ARGS_LINE"; then
     echo "$JOB_SCRIPT does not launch its variants with --gpu" >&2
+    exit 1
+fi
+if ! grep -qF -- "--experiment $EXPERIMENT " <<< "$LAUNCH_ARGS_LINE "; then
+    echo "The LAUNCH_ARGS of $JOB_SCRIPT do not launch $EXPERIMENT" >&2
     exit 1
 fi
 CORES_PER_VARIANT="$(grep -oP -- '--num_cores \K[0-9]+' <<< "$LAUNCH_ARGS_LINE" || echo 1)"
@@ -42,17 +61,32 @@ variant_args=()
 if [[ $# -gt 0 ]]; then
     variant_args=(--variants "$@")
 fi
+# Only the lines "VARIANT <name>" are the variants, such that other output cannot change the number of GPUs
 VARIANT_NAMES="$(cd "$REPO_DIR" && JAX_PLATFORMS=cpu python "$REPO_DIR/scripts/snellius/_templates/launch.py" \
-    --experiment "$EXPERIMENT" --list "${variant_args[@]}")"
-N_VARIANTS="$(wc -l <<< "$VARIANT_NAMES")"
+    --experiment "$EXPERIMENT" --list "${variant_args[@]}" | sed -n 's/^VARIANT //p')"
+N_VARIANTS="$(grep -c . <<< "$VARIANT_NAMES" || true)"
 
+if [[ "$N_VARIANTS" -lt 1 ]]; then
+    echo "No variants selected" >&2
+    exit 1
+fi
 if [[ "$N_VARIANTS" -gt "$MAX_GPUS_PER_NODE" ]]; then
     echo "$N_VARIANTS variants, but a node has only $MAX_GPUS_PER_NODE GPUs; select fewer variants" >&2
     exit 1
 fi
 
-echo "Experiment $EXPERIMENT: $N_VARIANTS variant(s), $N_VARIANTS GPU(s), $((N_VARIANTS * CORES_PER_VARIANT)) tasks"
-echo "$VARIANT_NAMES" | sed 's/^/    /'
+N_TASKS=$((N_VARIANTS * CORES_PER_VARIANT))
+sbatch_args=(--gpus="$N_VARIANTS" --ntasks="$N_TASKS")
+job_args=()
+if [[ "$SMOKE" == true ]]; then
+    sbatch_args+=(--time="$SMOKE_TIME_LIMIT" --job-name="smoke_$(basename "$EXPERIMENT_PATH")")
+    job_args+=(--smoke)
+fi
+job_args+=("$@")
 
-# The variant patterns are passed on as arguments of job.sh (see job_template.sh)
-sbatch --gpus="$N_VARIANTS" --ntasks="$((N_VARIANTS * CORES_PER_VARIANT))" "$JOB_SCRIPT" "$@"
+echo "Experiment $EXPERIMENT: $N_VARIANTS variant(s), $N_VARIANTS GPU(s), $N_TASKS tasks$([[ "$SMOKE" == true ]] && echo ", SMOKE TEST")"
+sed 's/^/    /' <<< "$VARIANT_NAMES"
+echo "sbatch ${sbatch_args[*]} $JOB_SCRIPT ${job_args[*]}"
+
+# The variant patterns (and --smoke) are passed on as arguments of job.sh (see job_template.sh)
+sbatch "${sbatch_args[@]}" "$JOB_SCRIPT" "${job_args[@]}"

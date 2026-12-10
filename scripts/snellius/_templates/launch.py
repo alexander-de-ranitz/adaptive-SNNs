@@ -79,9 +79,10 @@ def build_jobs(
     results_dir: Path,
     gpu: bool = False,
     num_cores: int = 1,
+    smoke: bool = False,
 ) -> Jobs:
     """Build one job per variant, which runs run_module with --experiment, --variant and
-    --output_file <results_dir>/<variant>. Set gpu=True to add a GPU to the allocation."""
+    --output_file <results_dir>/<variant> (and --smoke if smoke). Set gpu=True to add a GPU to the allocation."""
     jobs = Jobs()
     for name in variants:
         cmd_args = [
@@ -92,6 +93,8 @@ def build_jobs(
             "--output_file",
             str(results_dir / name),
         ]
+        if smoke:
+            cmd_args.append("--smoke")
         script = _bash_script(run_module, cmd_args, pin_core=not gpu and num_cores == 1)
         stdout = str(log_dir / f"job.out.{name}")
         stderr = str(log_dir / f"job.err.{name}")
@@ -186,14 +189,21 @@ def main():
     parser.add_argument(
         "--list",
         action="store_true",
-        help="Only print the names of the selected variants, one per line, and exit (used by submit_gpu.sh)",
+        help="Only print the names of the selected variants, as lines 'VARIANT <name>', and exit (used by "
+        "submit_gpu.sh)",
+    )
+    parser.add_argument(
+        "--smoke",
+        action="store_true",
+        help="Pass --smoke on to the run module: a short test run of every variant",
     )
     args = parser.parse_args()
 
     experiment = importlib.import_module(args.experiment)
     variants = select_variants(experiment.VARIANTS, args.variants)
     if args.list:
-        print("\n".join(variants))
+        for name in variants:
+            print(f"VARIANT {name}")
         return
     print(f"Launching {len(variants)} variant(s): {', '.join(variants)}", flush=True)
     output_dir = Path(args.output_dir)
@@ -209,6 +219,7 @@ def main():
             "run_module": experiment.RUN_MODULE,
             "settings": to_jsonable(experiment.SETTINGS),
             "variants": to_jsonable(variants),
+            "smoke": args.smoke,
         },
     )
     jobs = build_jobs(
@@ -219,6 +230,7 @@ def main():
         results_dir,
         gpu=args.gpu,
         num_cores=args.num_cores,
+        smoke=args.smoke,
     )
     submit(jobs, gpu=args.gpu)
 
