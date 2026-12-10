@@ -54,5 +54,5 @@ fi
 echo "Experiment $EXPERIMENT: $N_VARIANTS variant(s), $N_VARIANTS GPU(s), $((N_VARIANTS * CORES_PER_VARIANT)) tasks"
 echo "$VARIANT_NAMES" | sed 's/^/    /'
 
-# The variant patterns are passed on to the job (job_template.sh) through the environment
-VARIANTS="$*" sbatch --gpus="$N_VARIANTS" --ntasks="$((N_VARIANTS * CORES_PER_VARIANT))" "$JOB_SCRIPT"
+# The variant patterns are passed on as arguments of job.sh (see job_template.sh)
+sbatch --gpus="$N_VARIANTS" --ntasks="$((N_VARIANTS * CORES_PER_VARIANT))" "$JOB_SCRIPT" "$@"

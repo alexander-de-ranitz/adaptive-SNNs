@@ -2,6 +2,9 @@
 # Shared Snellius job template. Each experiment's job.sh should set its own #SBATCH
 # header, set the variables below, then source this file.
 #
+# The arguments of job.sh (e.g. sbatch job.sh delta_V_-11_, see submit_gpu.sh) are regular expressions that select the
+# variants to run: they are passed on to LAUNCH_SCRIPT as --variants (see launch.py). Without arguments, all variants run.
+#
 # All output is written straight to $REPO_DIR/results/<RESULT_PREFIX>_<start time>, so the
 # results and logs saved before a job is killed (e.g. by the time limit) are kept.
 #
@@ -14,8 +17,6 @@
 #   RESULT_PREFIX  results directory prefix (default: $JOB_NAME)
 #   LAUNCH_ARGS    extra arguments passed on to LAUNCH_SCRIPT
 #   NOTES          free-text description of the run, saved in run_info.json and every _info.json
-#   VARIANTS       space-separated regular expressions, passed on to LAUNCH_SCRIPT as --variants (see launch.py);
-#                  set by submit_gpu.sh
 #   CUDA_VISIBLE_DEVICES  with JAX_PLATFORM "cuda", by default all GPUs of the allocation (0, ..., SLURM_GPUS_ON_NODE - 1)
 
 set -uo pipefail
@@ -44,12 +45,12 @@ if [[ "$JAX_PLATFORM" == "cuda" && -z "${CUDA_VISIBLE_DEVICES:-}" ]]; then
 fi
 echo "CUDA_VISIBLE_DEVICES: ${CUDA_VISIBLE_DEVICES:-}"
 
-# Read into an array (rather than word-split), such that regular expressions are not glob-expanded
+# The arguments of job.sh: this file is sourced, so "$@" are the arguments of job.sh
 variant_args=()
-if [[ -n "${VARIANTS:-}" ]]; then
-    read -ra variant_patterns <<< "$VARIANTS"
-    variant_args=(--variants "${variant_patterns[@]}")
+if [[ $# -gt 0 ]]; then
+    variant_args=(--variants "$@")
 fi
+echo "Variant patterns: ${*:-(all variants)}"
 
 echo "Running simulations at $(date)..."
 # LAUNCH_ARGS is word-split on purpose, so it can hold several arguments

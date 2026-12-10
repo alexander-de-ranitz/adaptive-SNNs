@@ -20,6 +20,13 @@ sys.path.insert(
     0, str(REPO_ROOT)
 )  # To import the experiment modules (scripts.snellius...)
 
+import jax
+
+# Importing an experiment imports the models, which create jax arrays and thereby start a JAX backend. This process only
+# builds and submits the jobs, and stays alive while they run: on a GPU, its backend would preallocate most of the memory
+# of a GPU that a job runs on. Set in the config rather than in the environment (JAX_PLATFORMS), which the jobs inherit.
+jax.config.update("jax_platforms", "cpu")
+
 from qcg.pilotjob.api.job import Jobs
 from qcg.pilotjob.api.manager import LocalManager
 
