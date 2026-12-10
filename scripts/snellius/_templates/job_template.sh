@@ -5,7 +5,7 @@
 # The arguments of job.sh (e.g. sbatch job.sh delta_V_-11_, see submit_gpu.sh) are regular expressions that select the
 # variants to run: they are passed on to LAUNCH_SCRIPT as --variants (see launch.py). Without arguments, all variants run.
 # If the first argument is --smoke, LAUNCH_SCRIPT is passed --smoke (a short test run of every variant), and the results
-# directory is prefixed with smoke_.
+# directory is results/smoke_<RESULT_PREFIX>_<partition>_<start time>.
 #
 # All output is written straight to $REPO_DIR/results/<RESULT_PREFIX>_<start time>, so the
 # results and logs saved before a job is killed (e.g. by the time limit) are kept.
@@ -23,6 +23,25 @@
 
 set -uo pipefail
 
+# submit_gpu.sh submits a job to two partitions, with a --comment that identifies the submission. The copy that
+# starts first cancels the pending copy. Copies that started at about the same time all keep running after that, so
+# after a short wait, only the running copy with the lowest job ID continues.
+if [[ -n "${SLURM_JOB_ID:-}" ]]; then
+    JOB_COMMENT="$(squeue -h -j "$SLURM_JOB_ID" -o %k 2>/dev/null || true)"
+    if [[ "$JOB_COMMENT" == submit_gpu_* ]]; then
+        other_copies() {  # "<job ID> <state>" of the other jobs of this submission
+            squeue -h -u "$USER" -o "%i %T %k" | awk -v c="$JOB_COMMENT" -v self="$SLURM_JOB_ID" '$3 == c && $1 != self {print $1, $2}'
+        }
+        other_copies | awk '$2 == "PENDING" {print $1}' | xargs -r scancel --state=PENDING
+        sleep 20
+        if other_copies | awk -v self="$SLURM_JOB_ID" '($2 == "RUNNING" || $2 == "CONFIGURING") && $1 + 0 < self + 0' | grep -q .; then
+            echo "A copy of this job ($JOB_COMMENT) in another partition is already running; exiting."
+            exit 0
+        fi
+        echo "This copy of the job ($JOB_COMMENT) runs; the copies in other partitions are cancelled or exit."
+    fi
+fi
+
 REPO_DIR="${REPO_DIR:-$HOME/adaptive_SNNs}"
 RESULT_PREFIX="${RESULT_PREFIX:-$JOB_NAME}"
 
@@ -30,7 +49,8 @@ RESULT_PREFIX="${RESULT_PREFIX:-$JOB_NAME}"
 smoke_args=()
 if [[ "${1:-}" == "--smoke" ]]; then
     smoke_args=(--smoke)
-    RESULT_PREFIX="smoke_$RESULT_PREFIX"
+    # The smoke test runs in every partition (see submit_gpu.sh): the partition keeps their results directories apart
+    RESULT_PREFIX="smoke_${RESULT_PREFIX}_${SLURM_JOB_PARTITION:-local}"
     shift
 fi
 variant_args=()
