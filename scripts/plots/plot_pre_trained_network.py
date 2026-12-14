@@ -4,18 +4,12 @@ scripts/snellius/run_pre_trained_network/run.py:
     2. a spike raster of all neurons over a 1 s window.
 """
 
-import argparse
-import glob
-from pathlib import Path
-
 import matplotlib.pyplot as plt
 import numpy as np
 
 from adaptive_snn.models.environments import PendulumEnvironment
+from adaptive_snn.utils.plot_cli import data_and_out_dirs, results_parser
 from adaptive_snn.utils.results import load_result
-
-RESULTS_DIR = "results/run_pre_trained_network_20261112_174840/results"
-FIGURES_DIR = "figures/run_pre_trained_network"
 
 ENV_WARMUP_TIME = 0.25  # The pendulum is held still for the first 0.25 s of each episode (env_warmup_fn)
 STATE_COLOR = "#2a78d6"
@@ -25,7 +19,7 @@ OPTIMAL_CONTROL_COLOR = "0.2"
 POPULATION_COLORS = {"Left": "#2a78d6", "Right": "#eb6834", "Hidden": "#1baf7a"}
 
 
-def plot_trajectory(run, save_path):
+def plot_trajectory(run, save_path, show):
     t = run["ts"] - run["ts"][0]
     angle, velocity, episode_time = run["pendulum_state"].T
 
@@ -72,10 +66,12 @@ def plot_trajectory(run, save_path):
     axes[-1].set_xlim(t[0], t[-1])
     fig.align_ylabels(axes)
     fig.savefig(save_path)
+    if show:
+        plt.show()
     plt.close(fig)
 
 
-def plot_raster(run, start, duration, save_path):
+def plot_raster(run, start, duration, save_path, show):
     t = run["ts"] - run["ts"][0]
     window = (t >= start) & (t < start + duration)
     step, neuron = np.nonzero(run["spikes"][window])
@@ -106,13 +102,13 @@ def plot_raster(run, start, duration, save_path):
     ax.set_ylabel("Neuron population")
     ax.spines[["top", "right"]].set_visible(False)
     fig.savefig(save_path)
+    if show:
+        plt.show()
     plt.close(fig)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--results_dir", type=str, default=RESULTS_DIR)
-    parser.add_argument("--figures_dir", type=str, default=FIGURES_DIR)
+    parser = results_parser()
     parser.add_argument(
         "--raster_start",
         type=float,
@@ -123,15 +119,14 @@ if __name__ == "__main__":
     parser.add_argument("--raster_duration", type=float, default=1.0)
     args = parser.parse_args()
 
-    (path,) = glob.glob(str(Path(args.results_dir) / "*.npz"))
-    run = load_result(path)
-    figures_dir = Path(args.figures_dir)
-    figures_dir.mkdir(parents=True, exist_ok=True)
-
-    plot_trajectory(run, figures_dir / "pendulum_trajectory.pdf")
-    plot_raster(
-        run,
-        args.raster_start,
-        args.raster_duration,
-        figures_dir / "spike_raster.pdf",
-    )
+    for data_dir, out_dir in data_and_out_dirs(args):
+        (path,) = data_dir.glob("*.npz")
+        run = load_result(path)
+        plot_trajectory(run, out_dir / "pendulum_trajectory.pdf", args.show)
+        plot_raster(
+            run,
+            args.raster_start,
+            args.raster_duration,
+            out_dir / "spike_raster.pdf",
+            args.show,
+        )

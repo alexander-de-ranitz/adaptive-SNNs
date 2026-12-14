@@ -3,7 +3,9 @@
 import jax
 
 jax.config.update("jax_enable_x64", True)
+import argparse
 import time
+from pathlib import Path
 
 import jax.numpy as jnp
 import jax.random as jr
@@ -21,6 +23,7 @@ from adaptive_snn.simulation_configs.single_synapse import (
     SingleSynapseParams,
     build_single_synapse_config,
 )
+from adaptive_snn.utils.plot_cli import add_output_args
 from adaptive_snn.utils.results import save_results
 from adaptive_snn.utils.runner import run_simulation
 
@@ -163,7 +166,7 @@ def run_sim(id, key):
     return sol, model
 
 
-def plot_STDP():
+def plot_STDP(out_dir: Path, show: bool):
     key = jr.PRNGKey(1001)
     all_e_changes = []
     for i in range(5):
@@ -179,6 +182,7 @@ def plot_STDP():
 
     print("\n")
     print(f"Total coincidences across all simulations: {len(all_e_changes)}")
+    fig = plt.figure()
     plt.scatter(*zip(*all_e_changes), c="#027254", alpha=0.7)
     plt.xlabel("Time difference (pre - post) in seconds")
     plt.ylabel("Change in eligibility")
@@ -189,8 +193,15 @@ def plot_STDP():
     ymin, ymax = -max(abs(ymin), abs(ymax)), max(abs(ymin), abs(ymax))
     plt.vlines(0, ymin, ymax, color="k", linestyle="--")
     plt.ylim(ymin, ymax)
-    plt.show()
+    fig.savefig(out_dir / "STDP.pdf")
+    if show:
+        plt.show()
+    plt.close(fig)
 
 
 if __name__ == "__main__":
-    plot_STDP()
+    parser = argparse.ArgumentParser()
+    add_output_args(parser, default_out_dir=Path("figures"))
+    args = parser.parse_args()
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    plot_STDP(args.out_dir, args.show)

@@ -16,6 +16,9 @@ jax.config.update(
     "jax_enable_x64", True
 )  # Enable 64-bit precision for better numerical stability
 
+import argparse
+from pathlib import Path
+
 import diffrax as dfx
 import jax.numpy as jnp
 import jax.random as jr
@@ -30,12 +33,13 @@ from adaptive_snn.models.environments import SpikeRateEnvironment
 from adaptive_snn.models.networks import Agent, GatedLIFNetwork
 from adaptive_snn.models.reward_prediction import NullRewardPredictor
 from adaptive_snn.solver import solve_ODE
+from adaptive_snn.utils.plot_cli import add_output_args
 from adaptive_snn.utils.results import save_part_of_state
 
 default_float = jnp.float64 if jax.config.jax_enable_x64 else jnp.float32
 
 
-def main():
+def main(out_dir: Path, show: bool):
     # Simulation parameters
     t0 = 0.0
     t1 = 0.5
@@ -327,16 +331,23 @@ def main():
 
     fig.align_ylabels(axes)
 
-    output_path = "../figures/learning_mechanism_illustration.pdf"
+    output_path = out_dir / "learning_mechanism_illustration.pdf"
     fig.savefig(output_path, dpi=300, bbox_inches="tight", pad_inches=0.0)
     fig.savefig(
-        output_path.replace(".pdf", ".svg"),
+        output_path.with_suffix(".svg"),
         dpi=300,
         bbox_inches="tight",
         pad_inches=0.0,
     )
     print(f"Figure saved to {output_path}")
+    if show:
+        plt.show()
+    plt.close(fig)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    add_output_args(parser, default_out_dir=Path("figures"))
+    args = parser.parse_args()
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    main(args.out_dir, args.show)

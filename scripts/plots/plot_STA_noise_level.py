@@ -1,3 +1,4 @@
+import argparse
 from pathlib import Path
 
 import jax
@@ -14,6 +15,7 @@ from adaptive_snn.simulation_configs.single_synapse import (
     SingleSynapseParams,
     build_single_synapse_config,
 )
+from adaptive_snn.utils.plot_cli import add_output_args
 from adaptive_snn.utils.results import load_result, save_results
 from adaptive_snn.utils.runner import run_simulation
 from adaptive_snn.visualization import plot_noise_STA
@@ -28,7 +30,7 @@ def run_or_load(config) -> dict:
     return load_result(path)
 
 
-def plot_noise_level_STA():
+def plot_noise_level_STA(out_dir: Path, show: bool):
     results = []
     key = jr.PRNGKey(15105)
     min_noises = [1e-10, 1e-9, 10e-9]
@@ -56,15 +58,19 @@ def plot_noise_level_STA():
 
         results.append(run_or_load(config))
 
-    plot_noise_STA(
+    fig = plot_noise_STA(
         [result["S"] for result in results],
         [result["perturbations"] for result in results],
         noise_levels=min_noises,
         neurons_to_plot=jnp.array([0]),
     )
+    fig.savefig(out_dir / "STA_noise_level.pdf")
+    if show:
+        plt.show()
+    plt.close(fig)
 
 
-def plot_STA_voltage_trace():
+def plot_STA_voltage_trace(out_dir: Path, show: bool):
     save_at = SaveAt(
         t0=True,
         steps=True,
@@ -120,6 +126,7 @@ def plot_STA_voltage_trace():
     gating = [jnp.exp((exponential(-0.0018, *popt) + 50e-3) / dv) for dv in delta_Vs]
     [print(f"Gating for delta_V={dv}: {g}") for dv, g in zip(delta_Vs, gating)]
 
+    fig = plt.figure()
     plt.plot(t * 1e3, V_mean, c="k", linewidth=2)
     plt.plot(
         t[:offset_left] * 1e3,
@@ -130,10 +137,13 @@ def plot_STA_voltage_trace():
     plt.title("Spike-Triggered Average of Voltage")
     plt.xlabel("Time (ms)")
     plt.ylabel("Voltage (V)")
-    plt.show()
+    fig.savefig(out_dir / "STA_voltage_trace.pdf")
+    if show:
+        plt.show()
+    plt.close(fig)
 
 
-def plot_perturbation_by_voltage():
+def plot_perturbation_by_voltage(out_dir: Path, show: bool):
     save_at = SaveAt(
         t0=True,
         steps=True,
@@ -168,13 +178,21 @@ def plot_perturbation_by_voltage():
         ]
     )
 
+    fig = plt.figure()
     plt.plot(bins, mean_perturbations, c="k", linewidth=1)
     plt.xlabel("Voltage (V)")
     plt.ylabel("Perturbation")
-    plt.show()
+    fig.savefig(out_dir / "STA_perturbation_by_voltage.pdf")
+    if show:
+        plt.show()
+    plt.close(fig)
 
 
 if __name__ == "__main__":
-    # plot_noise_level_STA()
-    # plot_STA_voltage_trace()
-    plot_perturbation_by_voltage()
+    parser = argparse.ArgumentParser()
+    add_output_args(parser, default_out_dir=Path("figures"))
+    args = parser.parse_args()
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    # plot_noise_level_STA(args.out_dir, args.show)
+    # plot_STA_voltage_trace(args.out_dir, args.show)
+    plot_perturbation_by_voltage(args.out_dir, args.show)

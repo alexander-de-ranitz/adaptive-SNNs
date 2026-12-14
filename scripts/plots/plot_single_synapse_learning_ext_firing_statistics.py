@@ -9,11 +9,7 @@ from matplotlib.collections import LineCollection
 from matplotlib.transforms import ScaledTranslation
 
 from adaptive_snn.models.networks import AbstractLIFNetwork
-
-DATA_DIR = Path(
-    "results/single_synapse_learning_extended_firing_statistics_20261009_122621/results"
-)
-OUTPUT_PATH = Path("figures/single_synapse_learning_ext_firing_statistics")
+from adaptive_snn.utils.plot_cli import data_and_out_dirs, results_parser
 
 # (column, label, scale applied to the stored SI value)
 ROW_SPECS = [
@@ -62,12 +58,12 @@ def parse_run_file(file: Path) -> dict:
     return {"path": file, "perturbation_size": noise, "balance": balance, "weight": w}
 
 
-def build_dataframe() -> pd.DataFrame:
+def build_dataframe(data_dir: Path) -> pd.DataFrame:
     rows: list[dict[str, float | str | None]] = []
-    for name in os.listdir(DATA_DIR):
+    for name in os.listdir(data_dir):
         if not name.endswith(".npz"):
             continue
-        info = parse_run_file(DATA_DIR / name)
+        info = parse_run_file(data_dir / name)
         data = np.load(info["path"])
         for column, _, scale in ROW_SPECS:
             if column not in DERIVED_COLUMNS:
@@ -107,9 +103,7 @@ def draw_mask_outline(ax, mask: np.ndarray, color: str = "white", linewidth=1.5)
     )
 
 
-def plot_firing_statistics(
-    df: pd.DataFrame, save_path: Path | None = OUTPUT_PATH, show: bool = True
-):
+def plot_firing_statistics(df: pd.DataFrame, save_path: Path, show: bool = False):
     """Make a grid of heatmaps showing the relevant statistics.
 
     Each heatmap has w on the x-axis and b on the y-axis. There is a column for each
@@ -189,16 +183,17 @@ def plot_firing_statistics(
             ha="right",
         )
 
-    if save_path is not None:
-        save_path.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(save_path)
-
+    fig.savefig(save_path)
     if show:
         plt.show()
     plt.close(fig)
 
 
 if __name__ == "__main__":
-    df = build_dataframe()
-    print(f"Loaded {len(df)} runs")
-    plot_firing_statistics(df=df, save_path=OUTPUT_PATH, show=True)
+    args = results_parser().parse_args()
+    for data_dir, out_dir in data_and_out_dirs(args):
+        df = build_dataframe(data_dir)
+        print(f"Loaded {len(df)} runs from {data_dir}")
+        plot_firing_statistics(
+            df=df, save_path=out_dir / "firing_statistics.pdf", show=args.show
+        )

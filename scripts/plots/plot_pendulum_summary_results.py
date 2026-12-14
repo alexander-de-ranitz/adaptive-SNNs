@@ -1,15 +1,11 @@
-import argparse
 import math
-from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.transforms import ScaledTranslation
 
+from adaptive_snn.utils.plot_cli import data_and_out_dirs, results_parser
 from adaptive_snn.utils.results import find_runs
-
-RESULTS_DIR = "results/pendulum_main_run_final_20261121_194115/results"
-FIGURES_DIR = "figures/pendulum_main_run_final_20261121_194115"
 
 DELTA_V_ORDER = ["None", "-5", "-7", "-9", "-11", "-13", "-15", "inf"]
 NOISE_FLOOR_ORDER = [2e-08, 5e-09]
@@ -85,19 +81,19 @@ def window_stats(run, window):
     }
 
 
-def load_all_stats(results_dir, window):
+def load_all_stats(data_dir, window, centering=True):
     """Return stats[delta_v][noise_floor][lr] = list of per-seed window_stats dicts,
     containing only the delta_V / noise floor / lr combinations present in the data.
-    Only the networks of the main experiment are included: the ungated rule and the
-    gated rule (GatedLIFNetwork) with per-neuron centering."""
+    Only the ungated rule and the gated rule (GatedLIFNetwork) are included; the gated
+    rule only with per-neuron centering, or only without it if centering is False."""
     stats = {}
-    for run in find_runs(results_dir):
+    for run in find_runs(data_dir):
         params = run.params
         delta_v, noise_floor = delta_V_key(params), params["noise_floor"]
         if delta_v not in DELTA_V_ORDER or noise_floor not in NOISE_FLOOR_ORDER:
             continue
         main_network = params["network"] == "EligibilityLIFNetwork" or (
-            params["network"] == "GatedLIFNetwork" and params["centering"]
+            params["network"] == "GatedLIFNetwork" and params["centering"] == centering
         )
         if not main_network:
             continue
@@ -105,6 +101,11 @@ def load_all_stats(results_dir, window):
         stats.setdefault(delta_v, {}).setdefault(noise_floor, {}).setdefault(
             params["lr"], []
         ).append(window_stats(run.load(), window))
+    if not stats:
+        raise ValueError(
+            f"No runs to plot in {data_dir} (centering={centering}); "
+            "pass --uncentered for uncentered GatedLIFNetwork runs."
+        )
     return stats
 
 
@@ -133,7 +134,7 @@ def style(ax, ylabel):
     ax.spines[["top", "right"]].set_visible(False)
 
 
-def plot_summary(stats, out_dir, window):
+def plot_summary(stats, out_dir, window, show, max_time=None):
     delta_vs, noise_floors, lrs = present_params(stats)
     panels = [
         ("episode_duration", "mean ep. duration (s)"),
@@ -170,10 +171,11 @@ def plot_summary(stats, out_dir, window):
                     )
             style(ax, ylabel)
             ax.legend(fontsize=6, frameon=False, loc="best")
+            if max_time is not None:
+                ax.set_xlim(0, max_time)
 
     for ax in axs[-1]:
         ax.set_xlabel("time (s)")
-        ax.set_xlim(0, 3000)
         y0, y1 = ax.get_ylim()
         ax.vlines([300], y0, y1, color="k", linestyle="--", lw=0.5, alpha=0.5)
         ax.set_ylim(y0, y1)
@@ -192,16 +194,16 @@ def plot_summary(stats, out_dir, window):
 
     fig.tight_layout()
 
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_dir / "pendulum_summary.pdf", bbox_inches="tight", pad_inches=0.01)
     fig.savefig(
         out_dir / "pendulum_summary.png", dpi=300, bbox_inches="tight", pad_inches=0.01
     )
-    plt.show()
+    if show:
+        plt.show()
+    plt.close(fig)
 
 
-def plot_seed_detail(stats, out_dir, window):
+def plot_seed_detail(stats, out_dir, window, show):
     """Per-seed detail: one column per delta_V, one row per quantity, with
     all seeds shown individually (colored by noise floor, not averaged)."""
     rows = [
@@ -263,25 +265,29 @@ def plot_seed_detail(stats, out_dir, window):
     )
     fig.tight_layout()
 
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_dir / "delta_V_noise_seed_detail.pdf")
     fig.savefig(out_dir / "delta_V_noise_seed_detail.png", dpi=200)
-    plt.show()
+    if show:
+        plt.show()
+    plt.close(fig)
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--results_dir", default=RESULTS_DIR)
-    parser.add_argument("--out_dir", default=FIGURES_DIR)
+    parser = results_parser()
     parser.add_argument(
         "--window", type=float, default=50.0, help="averaging window (s)"
     )
+    parser.add_argument("--time", type=float, default=None, help="max time to plot (s)")
+    parser.add_argument(
+        "--uncentered",
+        action="store_true",
+        help="plot uncentered GatedLIFNetwork runs instead of centered ones",
+    )
     args = parser.parse_args()
-
-    stats = load_all_stats(args.results_dir, args.window)
-    plot_summary(stats, args.out_dir, args.window)
-    # plot_seed_detail(stats, args.out_dir, args.window)
+    for data_dir, out_dir in data_and_out_dirs(args):
+        stats = load_all_stats(data_dir, args.window, centering=not args.uncentered)
+        plot_summary(stats, out_dir, args.window, args.show, args.time)
+        # plot_seed_detail(stats, out_dir, args.window, args.show)
 
 
 if __name__ == "__main__":

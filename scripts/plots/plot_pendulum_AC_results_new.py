@@ -1,10 +1,9 @@
-import argparse
 import math
-from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 
+from adaptive_snn.utils.plot_cli import data_and_out_dirs, results_parser
 from adaptive_snn.utils.results import find_runs
 
 # Params that label the runs of a group, if they differ between its runs
@@ -54,10 +53,10 @@ def network_name(params):
     return f"{params['network']}{uncentered}_delta_V_{'inf' if math.isinf(exponent) else int(exponent)}"
 
 
-def find_groups(results_dir):
-    """The runs in results_dir, grouped by network (see network_name)."""
+def find_groups(data_dir):
+    """The runs in data_dir, grouped by network (see network_name)."""
     groups = {}
-    for run in find_runs(results_dir):
+    for run in find_runs(data_dir):
         groups.setdefault(network_name(run.params), []).append(run)
     return dict(sorted(groups.items()))
 
@@ -173,7 +172,7 @@ def mark_warmup(axs, runs):
             ax.axvline(w, color="0.6", lw=0.8, ls=":")
 
 
-def plot_panels(stats, runs, panels, shape, figsize, out, name, extra=None):
+def plot_panels(stats, runs, panels, shape, figsize, out, name, show, extra=None):
     fig, axs = plt.subplots(*shape, figsize=figsize, sharex=True)
     for ax, (key, label, log) in zip(axs.flat, panels):
         for cfg, s in stats.items():
@@ -194,11 +193,12 @@ def plot_panels(stats, runs, panels, shape, figsize, out, name, extra=None):
     fig.tight_layout()
     fig.savefig(out / f"{name}.pdf")
     fig.savefig(out / f"{name}.png", dpi=200)
-    plt.show()
+    if show:
+        plt.show()
     plt.close(fig)
 
 
-def plot_learning(stats, runs, out):
+def plot_learning(stats, runs, out, show):
     panels = [
         ("episode_duration", "mean episode duration (s)", False),
         ("mean_reward", "mean reward", False),
@@ -214,10 +214,10 @@ def plot_learning(stats, runs, out):
             axs[0, 0].axhline(m, color="0.6", lw=0.8, ls="--")
         axs[0, 0].set_ylim(bottom=0)
 
-    plot_panels(stats, runs, panels, (3, 2), (9, 7), out, "learning", extra)
+    plot_panels(stats, runs, panels, (3, 2), (9, 7), out, "learning", show, extra)
 
 
-def plot_network(stats, runs, out):
+def plot_network(stats, runs, out, show):
     panels = [
         ("rate_L", "mean filtered rate L", False),
         ("rate_R", "mean filtered rate R", False),
@@ -232,10 +232,10 @@ def plot_network(stats, runs, out):
         ("mean_W_actor_recurrent", "mean actor recurrent weight", True),
         ("std_W_actor_recurrent", "std actor recurrent weight", True),
     ]
-    plot_panels(stats, runs, panels, (6, 2), (9, 13), out, "network")
+    plot_panels(stats, runs, panels, (6, 2), (9, 13), out, "network", show)
 
 
-def plot_maps(runs, out):
+def plot_maps(runs, out, show):
     cfgs = list(runs)
     fig, axs = plt.subplots(2, len(cfgs), figsize=(2.3 * len(cfgs), 4.5), squeeze=False)
     maps = {}
@@ -275,10 +275,12 @@ def plot_maps(runs, out):
         )
     fig.savefig(out / "maps.pdf", bbox_inches="tight")
     fig.savefig(out / "maps.png", dpi=200, bbox_inches="tight")
+    if show:
+        plt.show()
     plt.close(fig)
 
 
-def plot_run_dynamics(cfg, r, out):
+def plot_run_dynamics(cfg, r, out, show):
     run = r["run"]
     ts = run["ts"]
     fig, axs = plt.subplots(5, 2, sharex=True, figsize=(9, 9))
@@ -329,6 +331,8 @@ def plot_run_dynamics(cfg, r, out):
     fig.tight_layout()
     fig.savefig(out / f"dynamics_cfg_{cfg}.pdf")
     fig.savefig(out / f"dynamics_cfg_{cfg}.png", dpi=200)
+    if show:
+        plt.show()
     plt.close(fig)
 
 
@@ -352,57 +356,34 @@ def print_summary(stats, runs, final_window):
         )
 
 
-def plot_lr_group_summary(group_data, final_window, out):
-    """Compare final-window metrics across lr (x-axis) and group (color), e.g. per delta_V.
-    Lines are the mean over seeds; dots are the individual seeds."""
-    panels = [
-        ("episode_duration", "mean episode duration (s)", False),
-        ("mean_reward", "mean reward", False),
-        ("mean_RPE", "mean RPE", False),
-    ]
-    fig, axs = plt.subplots(1, 3, figsize=(12, 3.5))
-    for gi, (label, (runs, stats)) in enumerate(group_data.items()):
-        color = COLORS[gi % len(COLORS)]
-        cfgs = list(runs)
-        lrs = np.array([runs[cfg]["params"].get("lr", np.nan) for cfg in cfgs])
-        unique_lrs = np.unique(lrs)
-        for ax, (key, ylabel, log) in zip(axs.flat, panels):
-            vals = []
-            for cfg in cfgs:
-                s = stats[cfg]
-                m = s["t"] > s["t"][-1] - final_window
-                vals.append(np.nanmean(s[key][m]))
-            vals = np.array(vals)
-            ax.scatter(lrs, vals, color=color, s=10, alpha=0.5)
-            ax.plot(
-                unique_lrs,
-                [np.nanmean(vals[lrs == lr]) for lr in unique_lrs],
-                "o-",
-                color=color,
-                lw=1.4,
-                ms=5,
-                label=label,
-            )
-            ax.set_xscale("log")
-            style(ax, ylabel, log)
-            ax.set_xlabel("learning rate")
-    axs.flat[0].legend(fontsize=8, frameon=False)
-    fig.suptitle(f"Final {final_window:g} s vs learning rate", fontsize=10)
-    fig.tight_layout()
-    fig.savefig(out / "lr_group_summary.pdf")
-    fig.savefig(out / "lr_group_summary.png", dpi=200)
-    plt.close(fig)
+def plot_results(data_dir, base_out, args):
+    groups = find_groups(data_dir)
+    if not groups:
+        raise SystemExit(f"No results found in {data_dir}")
+
+    group_data = {}
+    for name, group in groups.items():
+        runs = load_runs(group)
+        stats = {cfg: window_stats(r["run"], args.window) for cfg, r in runs.items()}
+        title = group_title(group[0].params)
+        out = base_out / name
+        out.mkdir(parents=True, exist_ok=True)
+
+        print(f"\n=== {title} ({name}) ===")
+        print_summary(stats, runs, args.final_window)
+        plot_learning(stats, runs, out, args.show)
+        plot_network(stats, runs, out, args.show)
+        plot_maps(runs, out, args.show)
+        if args.per_run:
+            for cfg, r in runs.items():
+                plot_run_dynamics(cfg, r, out, args.show)
+        group_data[title] = (runs, stats)
+
+    print(f"\nFigures written to {base_out}")
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--results_dir",
-        default="results/pendulum_main_run_final_20261121_194115/results",
-    )
-    parser.add_argument(
-        "--out_dir", default=None, help="defaults to figures/<results folder name>"
-    )
+    parser = results_parser()
     parser.add_argument(
         "--window", type=float, default=50.0, help="analysis window (s)"
     )
@@ -416,37 +397,8 @@ def main():
         "--per_run", action="store_true", help="also write the per-run dynamics figures"
     )
     args = parser.parse_args()
-    base_out = Path(
-        args.out_dir or Path("figures") / Path(args.results_dir).parent.name
-    )
-    base_out.mkdir(parents=True, exist_ok=True)
-
-    groups = find_groups(args.results_dir)
-    if not groups:
-        raise SystemExit(f"No results found in {args.results_dir}")
-
-    group_data = {}
-    for name, group in groups.items():
-        runs = load_runs(group)
-        stats = {cfg: window_stats(r["run"], args.window) for cfg, r in runs.items()}
-        title = group_title(group[0].params)
-        out = base_out / name
-        out.mkdir(parents=True, exist_ok=True)
-
-        print(f"\n=== {title} ({name}) ===")
-        print_summary(stats, runs, args.final_window)
-        plot_learning(stats, runs, out)
-        plot_network(stats, runs, out)
-        plot_maps(runs, out)
-        if args.per_run:
-            for cfg, r in runs.items():
-                plot_run_dynamics(cfg, r, out)
-        group_data[title] = (runs, stats)
-
-    if len(group_data) > 1:
-        plot_lr_group_summary(group_data, args.final_window, base_out)
-
-    print(f"\nFigures written to {base_out}")
+    for data_dir, out_dir in data_and_out_dirs(args):
+        plot_results(data_dir, out_dir, args)
 
 
 if __name__ == "__main__":

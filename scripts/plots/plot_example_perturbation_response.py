@@ -36,11 +36,11 @@ from adaptive_snn.simulation_configs.single_synapse import (
     SingleSynapseParams,
     build_single_synapse_config,
 )
+from adaptive_snn.utils.plot_cli import add_output_args
 from adaptive_snn.utils.results import save_part_of_state
 from adaptive_snn.utils.runner import run_batched_simulation, run_simulation
 
 PULSE_AMPLITUDE = 30e-9  # 30 nS, applied to neuron 1 only
-OUTPUT_PATH = Path("figures/example_perturbation_response")
 
 THRESHOLD = LIFNetwork.firing_threshold
 G_OFFSETS = np.arange(-25e-9, 30e-9, 0.05e-9)  # Swept persistent E conductance offsets
@@ -233,7 +233,12 @@ def select_cases(results: dict) -> dict[str, int]:
     return cases
 
 
-def plot(rows: list[tuple[int, dict, dict[str, int]]], dt: float, save_path: Path):
+def plot(
+    rows: list[tuple[int, dict, dict[str, int]]],
+    dt: float,
+    save_path: Path,
+    show: bool = False,
+):
     """Plot the three cases of each (seed, results, cases) row, one row per seed."""
     style = {
         "font.size": 8,
@@ -284,9 +289,10 @@ def plot(rows: list[tuple[int, dict, dict[str, int]]], dt: float, save_path: Pat
             handles, labels, loc="upper center", ncol=2, bbox_to_anchor=(0.5, 0.0)
         )
 
-        save_path.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(save_path.with_suffix(".pdf"), bbox_inches="tight", pad_inches=0.01)
         fig.savefig(save_path.with_suffix(".svg"), bbox_inches="tight", pad_inches=0.01)
+        if show:
+            plt.show()
         plt.close(fig)
 
 
@@ -307,8 +313,9 @@ if __name__ == "__main__":
         help="Shift (ms) of the pulse relative to its automatic position, PULSE_LEAD before the voltage peak. "
         "The inputs and the plotted window are unaffected.",
     )
-    parser.add_argument("--output", type=str, default=str(OUTPUT_PATH))
+    add_output_args(parser, default_out_dir=Path("figures"))
     args = parser.parse_args()
+    args.out_dir.mkdir(parents=True, exist_ok=True)
 
     rows = []
     for seed in args.seeds:
@@ -328,4 +335,4 @@ if __name__ == "__main__":
             print(f"  Skipped: {e}")
             continue
         rows.append((seed, results, cases))
-    plot(rows, dt, Path(args.output))
+    plot(rows, dt, args.out_dir / "example_perturbation_response", args.show)

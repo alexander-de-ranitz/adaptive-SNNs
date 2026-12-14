@@ -7,9 +7,7 @@ from matplotlib.transforms import ScaledTranslation
 from scipy.optimize import curve_fit
 
 from adaptive_snn.models.networks import LIFNetwork
-
-DATA_DIRS = [Path("results/assumption_verification_20261104_112544/results")]
-OUTPUT_PATH = Path("figures/perturbation_response")
+from adaptive_snn.utils.plot_cli import data_dir, results_parser, single_out_dir
 
 V_BIN_WIDTH = 0.5e-3
 MIN_TRIALS_PER_V_BIN = 100
@@ -319,7 +317,7 @@ def plot_voltage_dependence(ax, results: dict):
     ax.legend()
 
 
-def plot_response(results: dict, save_path: Path = OUTPUT_PATH):
+def plot_response(results: dict, save_path: Path, show: bool = False):
     zero = results["As"] == 0
     print(
         "A = 0 sanity check (expected 0): "
@@ -354,13 +352,21 @@ def plot_response(results: dict, save_path: Path = OUTPUT_PATH):
             )
         fig.tight_layout(pad=0.2, w_pad=2.0)
 
-        save_path.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(save_path.with_suffix(".pdf"), bbox_inches="tight", pad_inches=0.01)
         fig.savefig(
             save_path.with_suffix(".png"), dpi=300, bbox_inches="tight", pad_inches=0.01
         )
+        if show:
+            plt.show()
         plt.close(fig)
 
 
 if __name__ == "__main__":
-    plot_response(load_results(DATA_DIRS))
+    # The seeds of all results folders are pooled into one figure
+    args = results_parser().parse_args()
+    data_dirs = [data_dir(results_dir) for results_dir in args.results_dirs]
+    plot_response(
+        load_results(data_dirs),
+        single_out_dir(args) / "perturbation_response",
+        args.show,
+    )
